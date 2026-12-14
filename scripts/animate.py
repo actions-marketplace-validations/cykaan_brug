@@ -33,7 +33,12 @@ BASE = {
     "skin": (226, 150, 105),
     "vskin": (238, 190, 150),
     "pants": (110, 80, 50),
-    "shirt": (70, 120, 200),
+    "shirt0": (70, 120, 200),
+    "shirt1": (190, 65, 60),
+    "shirt2": (70, 150, 80),
+    "shirt3": (140, 85, 175),
+    "shirt4": (215, 125, 40),
+    "metal": (135, 140, 152),
     "hat": (214, 176, 90),
     "club": (150, 95, 45),
     "gold": (236, 180, 20),
@@ -226,22 +231,45 @@ def brug(c, x, pose="stand", club="carry", step=0):
 HAT = ("poly", [(-20, -132), (20, -132), (0, -158)])
 
 
-def villager_shapes(with_hat):
+def villager_shapes(with_hat, k=0):
     return [
         (("rect", -13, -48, -2, 0), "pants"),
         (("rect", 2, -48, 13, 0), "pants"),
-        (("poly", [(-20, -100), (20, -100), (16, -46), (-16, -46)]), "shirt"),
-        (thick_line(-19, -96, -25, -58, 5, 4), "shirt"),
-        (thick_line(19, -96, 25, -58, 5, 4), "shirt"),
+        (("poly", [(-20, -100), (20, -100), (16, -46), (-16, -46)]), f"shirt{k % 5}"),
+        (thick_line(-19, -96, -25, -58, 5, 4), f"shirt{k % 5}"),
+        (thick_line(19, -96, 25, -58, 5, 4), f"shirt{k % 5}"),
         (("ellipse", 0, -118, 15, 18), "vskin"),
     ] + ([(HAT, "hat")] if with_hat else [])
 
 
-def villager(c, x, state="stand", fear=0.0):
+def tool_shapes(k):
+    """Each villager's farm tool, standing upright in his right hand (shapes, colour)."""
+    wood, metal = "club", "metal"
+    handle = (thick_line(28, -6, 31, -150, 3.5, 3.5), wood)
+    kind = k % 5
+    if kind == 0:  # scythe: a long curved blade at the top, sweeping back
+        return [handle, (("poly", [(33, -156), (0, -152), (-26, -138), (-30, -130), (-4, -140), (31, -144)]), metal)]
+    if kind == 1:  # pickaxe
+        return [(thick_line(28, -6, 31, -126, 3.5, 3.5), wood),
+                (("poly", [(0, -120), (31, -136), (62, -120), (56, -114), (31, -126), (6, -114)]), metal)]
+    if kind == 2:  # pitchfork: three tines
+        return [handle, (("rect", 17, -156, 45, -150), metal)] + [
+            (("rect", tx - 2.5, -182, tx + 2.5, -152), metal) for tx in (19, 31, 43)]
+    if kind == 3:  # shovel: a wide blade at the bottom, a grip on top
+        return [(thick_line(28, -34, 31, -150, 3.5, 3.5), wood), (("rect", 22, -162, 40, -150), wood),
+                (("poly", [(15, -36), (43, -36), (41, -8), (29, 0), (17, -8)]), metal)]
+    # rake: a crossbar of teeth
+    return [handle, (("rect", 9, -156, 53, -150), metal)] + [
+        (("rect", tx - 2, -150, tx + 2, -138), metal) for tx in (11, 21, 31, 41, 51)]
+
+
+def villager(c, x, state="stand", fear=0.0, k=0):
     """fear, 0 to 1, swells his eyes like an old cartoon as Brug closes in."""
     g = GROUND_Y
     if state in ("stand", "hit"):
-        for shape, colour in villager_shapes(state == "stand"):
+        for shape, colour in tool_shapes(k):
+            c.part(shape, colour, x, g)
+        for shape, colour in villager_shapes(state == "stand", k):
             c.part(shape, colour, x, g)
         if state == "hit":
             c.mark(x - 6, g - 120, "x", "dark")
@@ -262,7 +290,13 @@ def villager(c, x, state="stand", fear=0.0):
                 c.text(x - 4, g - 178, "!", "bonk", BIG_FONT)
     else:  # collapsed: squashed into a heap, eyes crossed
         squash = lambda px, py: (px * 1.25, py * 0.34)
-        for shape, colour in villager_shapes(False):
+        # The tool falls flat beside him: the handle along the ground, the head turned up.
+        c.part(("rect", 26, -11, 26 + 75, -4), "club", x, g)
+        lie = lambda px, py: (26 - py * 0.5, -8 - abs(px - 31) * 0.8)
+        for shape, colour in tool_shapes(k):
+            if colour == "metal":
+                c.part(transform(shape, lie), colour, x, g)
+        for shape, colour in villager_shapes(False, k):
             c.part(transform(shape, squash), colour, x, g)
         c.mark(x - 7, g - 40, "x", "dark")
         c.mark(x + 7, g - 40, "x", "dark")
@@ -284,7 +318,7 @@ def scene(n, fallen, coins, caption, skip=None, fear=0.0):
     c.texts.append((0, GROUND_Y - 4, "_" * 216, FLAT["line"], ART_FONT))
     for k in range(n):
         if k != skip:
-            villager(c, V_START + k * V_STEP, "down" if k < fallen else "stand", fear if k == fallen else 0.0)
+            villager(c, V_START + k * V_STEP, "down" if k < fallen else "stand", fear if k == fallen else 0.0, k)
     for cx in coins:
         coin(c, cx, GROUND_Y - 7)
     return c
@@ -317,7 +351,7 @@ def frames_for(n):
         out.append((c, 260))
         # BONK: the hat flies off.
         c = scene(n, k, coins, caption, skip=k)
-        villager(c, vx, "hit")
+        villager(c, vx, "hit", k=k)
         c.part(HAT, "hat", vx + 22, GROUND_Y - 38)
         brug(c, x, pose="swing", club="hit")
         c.text(vx - 80, 4, "BONK!", "bonk", BIG_FONT)
