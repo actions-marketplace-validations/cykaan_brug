@@ -39,6 +39,8 @@ BASE = {
     "gold": (236, 180, 20),
     "dark": (60, 40, 35),
     "spot": (190, 50, 50),
+    "white": (215, 215, 215),
+    "iris": (60, 110, 200),
 }
 FLAT = {"text": (139, 148, 158), "line": (139, 148, 158), "bonk": (220, 70, 60), "star": (240, 190, 40)}
 
@@ -180,19 +182,23 @@ def brug(c, x, pose="stand", club="carry", step=0):
     c.part(("ellipse", -24, -178, 5, 8), "skin", x, g)
     c.part(("ellipse", 24, -178, 5, 8), "skin", x, g)
     c.part(("ellipse", 0, -180, 24, 30), "skin", x, g)
-    for sx, sy in ((-8, -200), (-2, -204), (5, -199), (10, -203), (-12, -195), (2, -196)):
+    # Spots as on his face: a cluster on the forehead and some on both cheeks.
+    spots = ((-11, -199), (-5, -202), (1, -197), (-8, -193), (6, -204), (10, -196), (-2, -207),
+             (-17, -172), (-13, -167), (-18, -164), (16, -173), (19, -166), (13, -164))
+    for sx, sy in spots:
         c.mark(x + sx, g + sy, "•", BASE["spot"])
-    for bx in (-13, -9, -5, 5, 9, 13):
-        c.mark(x + bx, g - 186, "▬", "dark")
     if pose == "happy":
-        c.mark(x - 9, g - 179, "^", "dark")
-        c.mark(x + 9, g - 179, "^", "dark")
+        c.mark(x - 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
+        c.mark(x + 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
         c.mark(x - 5, g - 165, "\\", "dark")
         c.mark(x, g - 163, "_", "dark")
         c.mark(x + 5, g - 165, "/", "dark")
     else:
-        c.mark(x - 9, g - 179, "●", "dark")
-        c.mark(x + 9, g - 179, "●", "dark")
+        # Eyes: white either side of a blue iris with its pupil.
+        for ex in (-10, 10):
+            c.mark(x + ex - 5, g - 181, "●", BASE["white"])
+            c.mark(x + ex, g - 181, "◉", shade_colour("iris", LEVELS - 1))
+            c.mark(x + ex + 5, g - 181, "●", BASE["white"])
         mouth = "o" if pose == "swing" else "▬"
         for mx in (-4, 0, 4):
             c.mark(x + mx, g - 164, mouth, "dark")
