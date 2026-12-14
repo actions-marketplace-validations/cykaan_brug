@@ -155,12 +155,12 @@ class Canvas:
 def brug(c, x, pose="stand", club="carry", step=0):
     g = GROUND_Y
     stride = 8 if step % 2 else -8
-    # Legs in trousers, then boots; walking swings them apart.
-    c.part(thick_line(-11, -62, -11 - stride, -3, 9, 8), "pants", x, g)
-    c.part(thick_line(11, -62, 11 + stride, -3, 9, 8), "pants", x, g)
-    c.part(("rect", -20 - stride, -7, -2 - stride, 0), "dark", x, g)
-    c.part(("rect", 2 + stride, -7, 20 + stride, 0), "dark", x, g)
-    c.part(("rect", -24, -72, 24, -60), "pants", x, g)
+    # Bare legs and feet, and nothing on but brown underpants.
+    c.part(thick_line(-11, -62, -11 - stride, -4, 9, 8), "skin", x, g)
+    c.part(thick_line(11, -62, 11 + stride, -4, 9, 8), "skin", x, g)
+    c.part(("rect", -21 - stride, -6, -4 - stride, 0), "skin", x, g)
+    c.part(("rect", 4 + stride, -6, 21 + stride, 0), "skin", x, g)
+    c.part(("poly", [(-25, -74), (25, -74), (24, -58), (4, -48), (-4, -48), (-24, -58)]), "pants", x, g)
     # Bare torso, shoulders wider than the hips.
     c.part(("poly", [(-34, -140), (34, -140), (25, -70), (-25, -70)]), "skin", x, g)
     c.part(("rect", -7, -152, 7, -138), "skin", x, g)
@@ -186,7 +186,7 @@ def brug(c, x, pose="stand", club="carry", step=0):
     spots = ((-11, -199), (-5, -202), (1, -197), (-8, -193), (6, -204), (10, -196), (-2, -207),
              (-17, -172), (-13, -167), (-18, -164), (16, -173), (19, -166), (13, -164))
     for sx, sy in spots:
-        c.mark(x + sx, g + sy, "•", BASE["spot"])
+        c.mark(x + sx, g + sy, ".", BASE["spot"])
     if pose == "happy":
         c.mark(x - 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
         c.mark(x + 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
