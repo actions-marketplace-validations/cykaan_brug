@@ -233,10 +233,8 @@ const ART_URL: &str = "https://raw.githubusercontent.com/cykaan/brug/main/assets
 pub fn markdown(r: &Review) -> String {
     let problems = r.findings.iter().filter(|f| f.severity != "pre_existing").count();
     let n = problems.min(5);
-    // One picture per GitHub theme; the page picks the one that matches.
     let mut out = format!(
-        "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"{ART_URL}/brug-{n}-dark.gif\">\
-<img src=\"{ART_URL}/brug-{n}-light.gif\" alt=\"Brug bonks {problems} villager(s)\" width=\"720\"></picture>\n\n"
+        "<img src=\"{ART_URL}/brug-{n}.gif\" alt=\"Brug bonks {problems} villager(s)\" width=\"720\">\n\n"
     );
     out.push_str(&format!("**brug** ({}) — {}\n\n", r.model, r.summary));
     if r.findings.is_empty() {

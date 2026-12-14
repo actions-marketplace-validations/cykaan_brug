@@ -8,13 +8,17 @@ Every figure is character art: its shapes are sampled on a fine grid of small ch
 and each cell gets a character and a colour from how light that spot is, lit from the top left
 and darker towards the bottom and the edges, like shaded ASCII art.
 
-Writes assets/brug-<n>-light.gif and assets/brug-<n>-dark.gif (on the page colour of each GitHub
-theme) and a plain-text last frame, assets/brug-<n>.txt, for n = 0..5.
+Writes assets/brug-<n>.gif (transparent, for light and dark pages) and a plain-text last frame,
+assets/brug-<n>.txt, for n = 0..5.
 
 Run: python3 scripts/animate.py   (needs Pillow and DejaVu Sans Mono)
 """
 
+import io
 import math
+import struct
+
+import numpy as np
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -385,27 +389,75 @@ def text_frame(n):
             "  (^‿^)(●)   " + "  _(x_x)_" * n + "\n")
 
 
-THEMES = {"light": (255, 255, 255), "dark": (13, 17, 23)}  # GitHub's page colours
+def lzw_block(img, clear):
+    """The LZW data of a one-frame GIF as Pillow encodes it (code size and sub-blocks)."""
+    buf = io.BytesIO()
+    img.save(buf, "GIF", transparency=clear, optimize=False, interlace=False)
+    data = buf.getvalue()
+    pos = 13 + (3 << ((data[10] & 7) + 1) if data[10] & 0x80 else 0)
+    while data[pos] == 0x21:  # skip extensions
+        pos += 2
+        while data[pos]:
+            pos += data[pos] + 1
+        pos += 1
+    assert data[pos] == 0x2C and not data[pos + 9] & 0x80
+    return data[pos + 10:-1]
 
 
-def save_gif(frames, path, theme):
-    """Write the GIF on the page colour of a GitHub theme. Being opaque, each frame can keep
-    the last one on screen and send only the pixels that changed, which keeps the file small."""
-    bg = THEMES[theme]
-    colours = [bg] + PALETTE[1:]
-    flat = [v for rgb in colours for v in rgb] + list(bg) * (256 - len(colours))
+def mask_box(mask):
+    rows, cols = np.any(mask, axis=1), np.any(mask, axis=0)
+    if not rows.any():
+        return None
+    y0, y1 = np.where(rows)[0][[0, -1]]
+    x0, x1 = np.where(cols)[0][[0, -1]]
+    return int(x0), int(y0), int(x1) + 1, int(y1) + 1
+
+
+def save_gif(frames, path):
+    """Write a transparent GIF that stays small. Each frame sends only the box that changed.
+    Where something has to vanish (Brug walking on leaves empty ground behind), the frame
+    before is told to clear its box once shown ("restore to background"), and that box is made
+    large enough to cover what vanishes; the next frame then redraws whatever belongs there."""
+    flat = [v for rgb in PALETTE for v in rgb] + list(KEY) * (256 - len(PALETTE))
     pal = Image.new("P", (1, 1))
     pal.putpalette(flat)
-    images, durations = [], []
+    t = 0  # KEY is palette entry 0: the transparent index
+    shots, durations = [], []
     for c, ms in frames:
-        img = c.image(bg).quantize(palette=pal, dither=Image.Dither.NONE)
-        if images and img.tobytes() == images[-1].tobytes():
-            durations[-1] += ms  # the same picture again: just show the last one longer
+        img = c.image().quantize(palette=pal, dither=Image.Dither.NONE)
+        arr = np.where(np.array(img) >= len(PALETTE), t, np.array(img)).astype(np.uint8)
+        if shots and np.array_equal(arr, shots[-1]):
+            durations[-1] += ms  # the same picture again: show the last one longer
             continue
-        images.append(img)
+        shots.append(arr)
         durations.append(ms)
-    images[0].save(path, save_all=True, append_images=images[1:], duration=durations,
-                   loop=0, disposal=1, optimize=True)
+    shape = shots[0].shape
+    out = bytearray(b"GIF89a" + struct.pack("<HHBBB", shape[1], shape[0], 0xF7, t, 0) + bytes(flat))
+    out += b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"  # loop forever
+    plan = []  # [x0, y0, x1, y1, pixels, disposal, delay in ms]
+    canvas = np.full(shape, t, np.uint8)
+    for shot, ms in zip(shots, durations):
+        vanish = (canvas != t) & (shot == t)
+        if vanish.any():
+            # A blink-short repeat of the picture on screen, over just the box that has to go
+            # empty, which clears that box once shown. Nothing visible changes.
+            x0, y0, x1, y1 = mask_box(vanish)
+            plan[-1][6] = max(20, plan[-1][6] - 20)
+            plan.append([x0, y0, x1, y1, np.full((y1 - y0, x1 - x0), t, np.uint8), 2, 20])
+            canvas[y0:y1, x0:x1] = t
+        x0, y0, x1, y1 = mask_box(canvas != shot) or (0, 0, 1, 1)
+        part = shot[y0:y1, x0:x1].copy()
+        part[part == canvas[y0:y1, x0:x1]] = t  # already on screen: send as transparent
+        canvas[y0:y1, x0:x1] = np.where(part != t, part, canvas[y0:y1, x0:x1])
+        assert np.array_equal(canvas, shot), "a frame would show wrongly"
+        plan.append([x0, y0, x1, y1, part, 1, ms])
+    for x0, y0, x1, y1, part, disposal, ms in plan:
+        sub = Image.fromarray(part, "P")
+        sub.putpalette(flat)
+        out += b"\x21\xf9\x04" + struct.pack("<BHB", (disposal << 2) | 1, max(2, ms // 10), t) + b"\x00"
+        out += b"\x2c" + struct.pack("<HHHHB", x0, y0, x1 - x0, y1 - y0, 0) + lzw_block(sub, t)
+    out += b"\x3b"
+    Path(path).write_bytes(bytes(out))
 
 
 def main():
@@ -413,8 +465,7 @@ def main():
     assets.mkdir(exist_ok=True)
     for n in range(6):
         frames = frames_for(n)
-        for theme in THEMES:
-            save_gif(frames, assets / f"brug-{n}-{theme}.gif", theme)
+        save_gif(frames, assets / f"brug-{n}.gif")
         (assets / f"brug-{n}.txt").write_text(text_frame(n))
         print(n, len(frames), "frames")
 
