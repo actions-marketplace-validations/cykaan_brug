@@ -14,16 +14,27 @@ const MAX_HITS: usize = 80;
 
 impl Repo {
     pub fn new(dir: &Path, head: &str) -> Result<Repo> {
-        let repo = Repo { dir: dir.to_path_buf(), head: head.to_string() };
+        let repo = Repo {
+            dir: dir.to_path_buf(),
+            head: head.to_string(),
+        };
         repo.git(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
             .with_context(|| format!("{head} is not a commit in {}", dir.display()))?;
         Ok(repo)
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new("git").arg("-C").arg(&self.dir).args(args).output()?;
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.dir)
+            .args(args)
+            .output()?;
         if !out.status.success() {
-            bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -36,7 +47,11 @@ impl Repo {
 
     pub fn changed_files(&self, base: &str) -> Result<Vec<String>> {
         let range = format!("{base}...{}", self.head);
-        Ok(self.git(&["diff", "--name-only", &range])?.lines().map(str::to_string).collect())
+        Ok(self
+            .git(&["diff", "--name-only", &range])?
+            .lines()
+            .map(str::to_string)
+            .collect())
     }
 
     /// Lines `from..=to` (1-based) of a file at the head, numbered.
@@ -61,7 +76,9 @@ impl Repo {
     /// `git grep` at the head: an extended regex, optionally limited to a path pattern.
     pub fn search(&self, pattern: &str, path: Option<&str>) -> String {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(&self.dir).args(["grep", "-n", "-I", "-E", "-e", pattern, &self.head, "--"]);
+        cmd.arg("-C")
+            .arg(&self.dir)
+            .args(["grep", "-n", "-I", "-E", "-e", pattern, &self.head, "--"]);
         if let Some(p) = path {
             cmd.arg(p);
         }
@@ -85,15 +102,25 @@ impl Repo {
             })
             .collect();
         let more = hits.len().saturating_sub(MAX_HITS);
-        let mut joined = hits.into_iter().take(MAX_HITS).collect::<Vec<_>>().join("\n");
+        let mut joined = hits
+            .into_iter()
+            .take(MAX_HITS)
+            .collect::<Vec<_>>()
+            .join("\n");
         if more > 0 {
-            joined.push_str(&format!("\n… {more} more matches; narrow the pattern or the path"));
+            joined.push_str(&format!(
+                "\n… {more} more matches; narrow the pattern or the path"
+            ));
         }
         joined
     }
 
     pub fn list_dir(&self, dir: &str) -> String {
-        let spec = if dir.is_empty() || dir == "." { self.head.clone() } else { format!("{}:{}", self.head, dir.trim_end_matches('/')) };
+        let spec = if dir.is_empty() || dir == "." {
+            self.head.clone()
+        } else {
+            format!("{}:{}", self.head, dir.trim_end_matches('/'))
+        };
         match self.git(&["ls-tree", "--name-only", &spec]) {
             Ok(out) => out,
             Err(e) => format!("error: {e}"),

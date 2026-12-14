@@ -1,4 +1,5 @@
 mod git;
+mod github;
 mod review;
 
 use anyhow::{Context, Result};
@@ -46,6 +47,23 @@ enum Cmd {
         /// Print JSON instead of Markdown.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Review a GitHub pull request and post the review on it. Inside GitHub Actions the PR
+    /// comes from the event; elsewhere pass --repo-name and --number. Needs GITHUB_TOKEN.
+    Pr {
+        /// The checked-out repository (it needs the PR's base and head commits).
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// owner/name, when not running in GitHub Actions.
+        #[arg(long)]
+        repo_name: Option<String>,
+        #[arg(long)]
+        number: Option<u64>,
+        /// Print the review instead of posting it.
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -100,7 +118,11 @@ fn load_skills(dir: &Path) -> Result<String> {
 fn options(c: &Common, title: &str) -> Result<review::Options> {
     Ok(review::Options {
         model: c.model.clone(),
-        skills: if c.no_skills { String::new() } else { load_skills(&c.skills)? },
+        skills: if c.no_skills {
+            String::new()
+        } else {
+            load_skills(&c.skills)?
+        },
         title: title.to_string(),
         max_turns: c.max_turns,
         context_lines: c.context,
@@ -109,20 +131,65 @@ fn options(c: &Common, title: &str) -> Result<review::Options> {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Review { repo, base, head, title, json, common } => {
-            let r = review::review(&git::Repo::new(&repo, &head)?, &base, &options(&common, &title)?)?;
+        Cmd::Review {
+            repo,
+            base,
+            head,
+            title,
+            json,
+            common,
+        } => {
+            let r = review::review(
+                &git::Repo::new(&repo, &head)?,
+                &base,
+                &options(&common, &title)?,
+            )?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
                 print!("{}", review::markdown(&r));
             }
         }
-        Cmd::Bench { cases, repos, out, only, common } => {
+        Cmd::Pr {
+            repo,
+            repo_name,
+            number,
+            dry_run,
+            common,
+        } => {
+            let pr = match (repo_name, number) {
+                (Some(name), Some(n)) => github::fetch(&name, n)?,
+                _ => github::from_event()?,
+            };
+            let git = git::Repo::new(&repo, &pr.head)?;
+            let opts = options(&common, &pr.title)?;
+            let r = review::review(&git, &pr.base, &opts)?;
+            if dry_run {
+                print!("{}", review::markdown(&r));
+            } else {
+                github::post(&pr, &r, &git.diff(&pr.base, 3)?)?; // GitHub shows three lines around each change
+                eprintln!(
+                    "posted: {} finding(s), ${:.4}",
+                    r.findings.len(),
+                    r.cost_usd
+                );
+            }
+        }
+        Cmd::Bench {
+            cases,
+            repos,
+            out,
+            only,
+            common,
+        } => {
             let cases: Vec<Case> = serde_json::from_str(&std::fs::read_to_string(&cases)?)?;
             std::fs::create_dir_all(&out)?;
             let mut rows = Vec::new();
             let (mut found, mut total, mut extra, mut cost) = (0, 0, 0, 0.0);
-            for case in cases.iter().filter(|c| only.as_ref().is_none_or(|o| c.id.contains(o.as_str()))) {
+            for case in cases
+                .iter()
+                .filter(|c| only.as_ref().is_none_or(|o| c.id.contains(o.as_str())))
+            {
                 eprintln!("{} {} ...", common.model, case.id);
                 let repo = git::Repo::new(&repos.join(&case.repo), &case.head)?;
                 let r = match review::review(&repo, &case.base, &options(&common, &case.title)?) {
@@ -133,7 +200,10 @@ fn main() -> Result<()> {
                         continue;
                     }
                 };
-                std::fs::write(out.join(format!("{}.json", case.id)), serde_json::to_string_pretty(&r)?)?;
+                std::fs::write(
+                    out.join(format!("{}.json", case.id)),
+                    serde_json::to_string_pretty(&r)?,
+                )?;
                 std::fs::write(out.join(format!("{}.md", case.id)), review::markdown(&r))?;
                 // A finding matches a known bug when its text holds one of the bug's key phrases.
                 // This is a first pass; every result is read by hand before it counts.
@@ -146,7 +216,10 @@ fn main() -> Result<()> {
                 let mut used = vec![false; texts.len()];
                 let mut hit = Vec::new();
                 for bug in &case.bugs {
-                    if let Some(i) = texts.iter().position(|t| bug.keys.iter().any(|k| t.contains(&k.to_lowercase()))) {
+                    if let Some(i) = texts
+                        .iter()
+                        .position(|t| bug.keys.iter().any(|k| t.contains(&k.to_lowercase())))
+                    {
                         used[i] = true;
                         hit.push(bug.id.clone());
                     }
@@ -156,7 +229,13 @@ fn main() -> Result<()> {
                 total += case.bugs.len();
                 extra += unmatched;
                 cost += r.cost_usd;
-                eprintln!("  {}/{} known bugs, {} other findings, ${:.4}", hit.len(), case.bugs.len(), unmatched, r.cost_usd);
+                eprintln!(
+                    "  {}/{} known bugs, {} other findings, ${:.4}",
+                    hit.len(),
+                    case.bugs.len(),
+                    unmatched,
+                    r.cost_usd
+                );
                 rows.push(json!({
                     "case": case.id, "known": case.bugs.len(), "found": hit, "other_findings": unmatched,
                     "cost_usd": r.cost_usd, "seconds": r.seconds, "usage": r.usage
@@ -167,8 +246,14 @@ fn main() -> Result<()> {
                 "known_bugs_found": found, "known_bugs": total, "other_findings": extra,
                 "cost_usd": cost, "cases": rows
             });
-            std::fs::write(out.join("summary.json"), serde_json::to_string_pretty(&summary)?)?;
-            println!("{} skills={} found {found}/{total} known bugs, {extra} other findings, ${cost:.4}", common.model, !common.no_skills);
+            std::fs::write(
+                out.join("summary.json"),
+                serde_json::to_string_pretty(&summary)?,
+            )?;
+            println!(
+                "{} skills={} found {found}/{total} known bugs, {extra} other findings, ${cost:.4}",
+                common.model, !common.no_skills
+            );
         }
     }
     Ok(())

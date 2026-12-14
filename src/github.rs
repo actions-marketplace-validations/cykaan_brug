@@ -1,0 +1,160 @@
+//! Post a review to a GitHub pull request: one review, with a comment on the diff for every
+//! finding whose line is part of the change, and the rest in the review's body.
+
+use crate::review::{self, Review};
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::Duration;
+
+pub struct Pr {
+    pub owner_repo: String,
+    pub number: u64,
+    pub title: String,
+    pub base: String,
+    pub head: String,
+}
+
+/// The pull request this GitHub Actions run is for, from the event file.
+pub fn from_event() -> Result<Pr> {
+    let path = std::env::var("GITHUB_EVENT_PATH").context(
+        "GITHUB_EVENT_PATH is not set: run inside GitHub Actions, or pass --repo-name and --number",
+    )?;
+    let event: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let pr = &event["pull_request"];
+    if pr.is_null() {
+        bail!("this event is not a pull request");
+    }
+    Ok(Pr {
+        owner_repo: event["repository"]["full_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        number: pr["number"].as_u64().unwrap_or_default(),
+        title: pr["title"].as_str().unwrap_or_default().to_string(),
+        base: pr["base"]["sha"].as_str().unwrap_or_default().to_string(),
+        head: pr["head"]["sha"].as_str().unwrap_or_default().to_string(),
+    })
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(60))
+        .try_proxy_from_env(true)
+        .build()
+}
+
+fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    let token = std::env::var("GITHUB_TOKEN").map_err(|_| anyhow!("GITHUB_TOKEN is not set"))?;
+    let base = std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into());
+    let req = agent()
+        .request(method, &format!("{base}{path}"))
+        .set("authorization", &format!("Bearer {token}"))
+        .set("accept", "application/vnd.github+json")
+        .set("x-github-api-version", "2022-11-28")
+        .set("user-agent", "brug");
+    let res = match body {
+        Some(b) => req.send_json(b),
+        None => req.call(),
+    };
+    match res {
+        Ok(r) => Ok(r.into_json().unwrap_or(Value::Null)),
+        Err(ureq::Error::Status(code, r)) => {
+            bail!("github {code}: {}", r.into_string().unwrap_or_default())
+        }
+        Err(e) => bail!("github: {e}"),
+    }
+}
+
+/// The PR's details from the API, for a run outside GitHub Actions.
+pub fn fetch(owner_repo: &str, number: u64) -> Result<Pr> {
+    let pr = api("GET", &format!("/repos/{owner_repo}/pulls/{number}"), None)?;
+    Ok(Pr {
+        owner_repo: owner_repo.to_string(),
+        number,
+        title: pr["title"].as_str().unwrap_or_default().to_string(),
+        base: pr["base"]["sha"].as_str().unwrap_or_default().to_string(),
+        head: pr["head"]["sha"].as_str().unwrap_or_default().to_string(),
+    })
+}
+
+/// For each file, the lines of the new version that the diff shows (added or context): GitHub
+/// only takes comments on those.
+pub fn commentable(diff: &str) -> HashMap<String, Vec<(u64, u64)>> {
+    let mut out: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    let mut file = String::new();
+    for line in diff.lines() {
+        if let Some(name) = line.strip_prefix("+++ b/") {
+            file = name.to_string();
+        } else if let Some(rest) = line.strip_prefix("@@ ") {
+            // @@ -a,b +c,d @@
+            if let Some(plus) = rest.split_whitespace().find(|p| p.starts_with('+')) {
+                let mut parts = plus[1..].split(',');
+                let start: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let count: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+                if count > 0 && !file.is_empty() {
+                    out.entry(file.clone())
+                        .or_default()
+                        .push((start, start + count - 1));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
+    let lines = commentable(diff);
+    let on_diff = |f: &review::Finding| {
+        f.line.is_some_and(|l| {
+            lines
+                .get(&f.file)
+                .is_some_and(|rs| rs.iter().any(|(a, b)| (*a..=*b).contains(&l)))
+        })
+    };
+    let mut inline = Vec::new();
+    let mut inline_idx = Vec::new();
+    for (i, f) in r.findings.iter().enumerate() {
+        if on_diff(f) {
+            inline_idx.push(i);
+            inline.push(json!({
+                "path": f.file, "line": f.line, "side": "RIGHT",
+                "body": review::finding_markdown(f),
+            }));
+        }
+    }
+    let path = format!("/repos/{}/pulls/{}/reviews", pr.owner_repo, pr.number);
+    let body = review::markdown_with(r, &inline_idx);
+    let first = api(
+        "POST",
+        &path,
+        Some(json!({
+            "commit_id": pr.head, "event": "COMMENT", "body": body, "comments": inline,
+        })),
+    );
+    if let Err(e) = first {
+        // A line GitHub will not take: put everything in the body instead.
+        eprintln!("review with line comments failed ({e:#}); posting it as one comment");
+        api(
+            "POST",
+            &path,
+            Some(json!({
+                "commit_id": pr.head, "event": "COMMENT", "body": review::markdown(r),
+            })),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commentable;
+
+    #[test]
+    fn lines_that_take_comments_follow_the_hunks() {
+        let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,5 @@ fn x()\n a\n+b\n+c\n d\n e\n@@ -40,0 +43 @@\n+z\ndiff --git a/new.md b/new.md\n--- /dev/null\n+++ b/new.md\n@@ -0,0 +1,2 @@\n+one\n+two\n";
+        let c = commentable(diff);
+        assert_eq!(c["src/a.rs"], vec![(10, 14), (43, 43)]);
+        assert_eq!(c["new.md"], vec![(1, 2)]);
+    }
+}

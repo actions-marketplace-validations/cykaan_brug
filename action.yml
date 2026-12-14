@@ -1,0 +1,34 @@
+name: brug
+description: Review a pull request with Claude. Brug bonks one villager per problem he finds.
+author: cykaan
+branding:
+  icon: eye
+  color: orange
+inputs:
+  anthropic-api-key:
+    description: A Claude API key (keep it in a repository secret).
+    required: true
+  model:
+    description: claude-haiku-5-5 (default), claude-sonnet-5-5 or claude-opus-5-5
+    default: claude-haiku-5-5
+  github-token:
+    description: Token used to post the review.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Cache the brug build
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/brug-target
+        key: brug-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', github.action_path), format('{0}/src/**', github.action_path), format('{0}/assets/*.txt', github.action_path)) }}
+    - name: Build brug
+      shell: bash
+      run: cargo build --release --locked --quiet --manifest-path "$GITHUB_ACTION_PATH/Cargo.toml" --target-dir "$RUNNER_TEMP/brug-target"
+    - name: Review the pull request
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        "$RUNNER_TEMP/brug-target/release/brug" pr --repo . --model "${{ inputs.model }}" --skills "$GITHUB_ACTION_PATH/skills"

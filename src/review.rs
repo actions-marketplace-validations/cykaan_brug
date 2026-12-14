@@ -60,7 +60,8 @@ fn prices(model: &str) -> (f64, f64, f64, f64) {
 
 pub fn cost(model: &str, u: &Usage) -> f64 {
     let (i, o, r, w) = prices(model);
-    (u.input as f64 * i + u.output as f64 * o + u.cache_read as f64 * r + u.cache_write as f64 * w) / 1e6
+    (u.input as f64 * i + u.output as f64 * o + u.cache_read as f64 * r + u.cache_write as f64 * w)
+        / 1e6
 }
 
 const ROLE: &str = "You review pull requests. You get the PR title, the list of changed files and the diff. \
@@ -112,9 +113,13 @@ fn tools() -> Value {
 }
 
 fn api_call(body: &Value) -> Result<Value> {
-    let key = std::env::var("ANTHROPIC_API_KEY").map_err(|_| anyhow!("ANTHROPIC_API_KEY is not set"))?;
+    let key =
+        std::env::var("ANTHROPIC_API_KEY").map_err(|_| anyhow!("ANTHROPIC_API_KEY is not set"))?;
     let base = std::env::var("BRUG_API_URL").unwrap_or_else(|_| "https://api.anthropic.com".into());
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).try_proxy_from_env(true).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(300))
+        .try_proxy_from_env(true)
+        .build();
     let mut wait = 5;
     for attempt in 0..5 {
         let res = agent
@@ -127,11 +132,16 @@ fn api_call(body: &Value) -> Result<Value> {
             Ok(r) => return Ok(r.into_json()?),
             Err(ureq::Error::Status(code, r)) if (code == 429 || code >= 500) && attempt < 4 => {
                 let text = r.into_string().unwrap_or_default();
-                eprintln!("api {code}, retrying in {wait}s: {}", text.chars().take(200).collect::<String>());
+                eprintln!(
+                    "api {code}, retrying in {wait}s: {}",
+                    text.chars().take(200).collect::<String>()
+                );
                 std::thread::sleep(Duration::from_secs(wait));
                 wait *= 2;
             }
-            Err(ureq::Error::Status(code, r)) => bail!("api {code}: {}", r.into_string().unwrap_or_default()),
+            Err(ureq::Error::Status(code, r)) => {
+                bail!("api {code}: {}", r.into_string().unwrap_or_default())
+            }
             Err(e) => bail!("api: {e}"),
         }
     }
@@ -143,7 +153,13 @@ fn run_tool(repo: &Repo, name: &str, input: &Value) -> String {
     let n = |k: &str| input.get(k).and_then(Value::as_u64).unwrap_or(1) as usize;
     match name {
         "read_file" => repo.read_file(s("path"), n("from"), n("to")),
-        "search" => repo.search(s("pattern"), input.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())),
+        "search" => repo.search(
+            s("pattern"),
+            input
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|p| !p.is_empty()),
+        ),
         "list_dir" => repo.list_dir(s("dir")),
         other => format!("unknown tool {other}"),
     }
@@ -155,7 +171,9 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
     let files = repo.changed_files(base)?;
     let mut system = vec![json!({"type": "text", "text": ROLE})];
     if !opts.skills.is_empty() {
-        system.push(json!({"type": "text", "text": opts.skills, "cache_control": {"type": "ephemeral"}}));
+        system.push(
+            json!({"type": "text", "text": opts.skills, "cache_control": {"type": "ephemeral"}}),
+        );
     }
     let first = format!(
         "PR title: {}\n\nChanged files:\n{}\n\nDiff:\n```diff\n{}\n```",
@@ -163,7 +181,9 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
         files.join("\n"),
         diff
     );
-    let mut messages = vec![json!({"role": "user", "content": [{"type": "text", "text": first, "cache_control": {"type": "ephemeral"}}]})];
+    let mut messages = vec![
+        json!({"role": "user", "content": [{"type": "text", "text": first, "cache_control": {"type": "ephemeral"}}]}),
+    ];
     let mut usage = Usage::default();
     for turn in 0..opts.max_turns {
         let last = turn + 1 == opts.max_turns;
@@ -193,7 +213,8 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
             let name = block["name"].as_str().unwrap_or("");
             if name == "report" {
                 let input = &block["input"];
-                let findings: Vec<Finding> = serde_json::from_value(input["findings"].clone()).unwrap_or_default();
+                let findings: Vec<Finding> =
+                    serde_json::from_value(input["findings"].clone()).unwrap_or_default();
                 let summary = input["summary"].as_str().unwrap_or("").to_string();
                 return Ok(Review {
                     model: opts.model.clone(),
@@ -206,11 +227,14 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
             }
             usage.tool_calls += 1;
             let out = run_tool(repo, name, &block["input"]);
-            results.push(json!({"type": "tool_result", "tool_use_id": block["id"], "content": out}));
+            results
+                .push(json!({"type": "tool_result", "tool_use_id": block["id"], "content": out}));
         }
         messages.push(json!({"role": "assistant", "content": content}));
         if results.is_empty() {
-            messages.push(json!({"role": "user", "content": "Call the report tool now with your findings."}));
+            messages.push(
+                json!({"role": "user", "content": "Call the report tool now with your findings."}),
+            );
         } else {
             messages.push(json!({"role": "user", "content": results}));
         }
@@ -229,31 +253,67 @@ const ART: [&str; 6] = [
 ];
 const ART_URL: &str = "https://raw.githubusercontent.com/cykaan/brug/main/assets";
 
+/// One finding, as a comment on its line.
+pub fn finding_markdown(f: &Finding) -> String {
+    let mut out = format!("**{}** — {}\n\n{}\n", f.severity, f.title, f.body);
+    if !f.example.is_empty() {
+        out.push_str(&format!("\nExample: {}\n", f.example));
+    }
+    out.push_str("\n<sub>— brug</sub>\n");
+    out
+}
+
 /// The review as Markdown, the way a PR comment would show it.
 pub fn markdown(r: &Review) -> String {
-    let problems = r.findings.iter().filter(|f| f.severity != "pre_existing").count();
+    markdown_with(r, &[])
+}
+
+/// The review's main comment. Findings whose index is in `on_diff` are posted on their lines,
+/// so here they are only counted.
+pub fn markdown_with(r: &Review, on_diff: &[usize]) -> String {
+    let problems = r
+        .findings
+        .iter()
+        .filter(|f| f.severity != "pre_existing")
+        .count();
     let n = problems.min(5);
     let mut out = format!(
         "<img src=\"{ART_URL}/brug-{n}.gif\" alt=\"Brug bonks {problems} villager(s)\" width=\"720\">\n\n"
     );
-    out.push_str(&format!("**brug** ({}) — {}\n\n", r.model, r.summary));
+    out.push_str(&format!("**brug** — {}\n\n", r.summary));
     if r.findings.is_empty() {
         out.push_str("No problems found.\n");
     }
-    for f in &r.findings {
+    if !on_diff.is_empty() {
+        out.push_str(&format!(
+            "{} finding{} on the changed lines below.\n",
+            on_diff.len(),
+            if on_diff.len() == 1 { "" } else { "s" }
+        ));
+    }
+    for (i, f) in r.findings.iter().enumerate() {
+        if on_diff.contains(&i) {
+            continue;
+        }
         let at = match f.line {
             Some(l) => format!("{}:{l}", f.file),
             None => f.file.clone(),
         };
-        out.push_str(&format!("- **{}** `{}` — {}\n  {}\n", f.severity, at, f.title, f.body));
+        out.push_str(&format!(
+            "- **{}** `{}` — {}\n  {}\n",
+            f.severity, at, f.title, f.body
+        ));
         if !f.example.is_empty() {
             out.push_str(&format!("  Example: {}\n", f.example));
         }
     }
-    out.push_str(&format!("\n<details><summary>Brug's club</summary>\n\n```text\n{}```\n</details>\n", ART[n]));
     out.push_str(&format!(
-        "\n<sub>{} calls, {} tool calls, ${:.4}, {:.0}s</sub>\n",
-        r.usage.calls, r.usage.tool_calls, r.cost_usd, r.seconds
+        "\n<details><summary>Brug's club</summary>\n\n```text\n{}```\n</details>\n",
+        ART[n]
+    ));
+    out.push_str(&format!(
+        "\n<sub>brug · {} · {} calls, {} tool calls, ${:.4}, {:.0}s</sub>\n",
+        r.model, r.usage.calls, r.usage.tool_calls, r.cost_usd, r.seconds
     ));
     out
 }
