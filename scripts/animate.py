@@ -234,13 +234,14 @@ def villager(c, x, state="stand", fear=0.0):
             c.mark(x - 6, g - 120, "●", "dark")
             c.mark(x + 6, g - 120, "●", "dark")
         else:
-            rx, ry = 2.5 + 5.5 * fear, 3.5 + 15 * fear  # tall, popping cartoon eyes
-            gap = 5 + 5 * fear
-            for ex in (-gap, gap):
-                cy = -121 - 6 * fear
-                c.blob(("ellipse", ex, cy, rx, ry), "●", BASE["white"], x, g)
-                c.blob(("ellipse", ex, cy + 2, 1 + 2 * fear, 1.5 + 4 * fear), "●", shade_colour("dark", LEVELS - 1), x, g)
-                c.mark(x + ex, g + cy + 2, "●", "dark")
+            # The eyes stretch out towards Brug, who comes from the left, pupils fixed on him.
+            rx, ry = 2.5 + 13 * fear, 3.5 + 4 * fear
+            for ex, dy in ((-6, -1), (6, 1)):
+                cx, cy = ex - 15 * fear, -121 + dy * 6 * fear
+                c.blob(("ellipse", cx, cy, rx, ry), "●", BASE["white"], x, g)
+                px = cx - rx * 0.65
+                c.blob(("ellipse", px, cy, 1 + 1.5 * fear, 1.5 + 2 * fear), "●", shade_colour("dark", LEVELS - 1), x, g)
+                c.mark(x + px, g + cy, "●", "dark")
             if fear >= 1:
                 c.text(x - 4, g - 178, "!", "bonk", BIG_FONT)
     else:  # collapsed: squashed into a heap, eyes crossed
