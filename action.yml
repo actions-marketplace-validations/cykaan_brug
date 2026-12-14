@@ -11,8 +11,14 @@ inputs:
   model:
     description: claude-haiku-5-5 (default), claude-sonnet-5-5 or claude-opus-5-5
     default: claude-haiku-5-5
+  app-id:
+    description: The brug GitHub App's ID. With app-private-key, reviews are posted as the app (its name and picture).
+    default: ""
+  app-private-key:
+    description: The brug GitHub App's private key (keep it in a repository secret).
+    default: ""
   github-token:
-    description: Token used to post the review.
+    description: Token used to post the review when no app key is given.
     default: ${{ github.token }}
 runs:
   using: composite
@@ -29,10 +35,17 @@ runs:
     - name: Build brug
       shell: bash
       run: cargo build --release --locked --quiet --manifest-path "$GITHUB_ACTION_PATH/Cargo.toml" --target-dir "$RUNNER_TEMP/brug-target"
+    - name: Act as the brug app
+      id: app
+      if: inputs.app-id != '' && inputs.app-private-key != ''
+      uses: actions/create-github-app-token@v2
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
     - name: Review the pull request
       shell: bash
       env:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
-        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GITHUB_TOKEN: ${{ steps.app.outputs.token || inputs.github-token }}
       run: |
         "$RUNNER_TEMP/brug-target/release/brug" pr --repo . --model "${{ inputs.model }}" --skills "$GITHUB_ACTION_PATH/skills"
