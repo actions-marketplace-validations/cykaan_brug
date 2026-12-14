@@ -1,6 +1,11 @@
-"""Draw Brug's comment animation: for every problem found, Brug bonks one villager with his
-wooden club, the villager faints and drops gold. Writes assets/brug-<n>.gif for n = 0..5 and
-the last frame of each as text (assets/brug-<n>.txt) for comments that cannot show images.
+"""Draw Brug's comment animation, a small strip in the spirit of a review bot's mascot line.
+
+Brug, a little bald brute with a wooden club, walks along a line of villagers, one per problem
+found (at most five). He bonks each on the head; the villager faints and drops a gold coin. At
+the end the coins roll back to Brug and turn into a pouch in his hand.
+
+Writes assets/brug-<n>.gif (transparent background, so it suits light and dark pages) and the
+last frame as text, assets/brug-<n>.txt, for n = 0..5.
 
 Run: python3 scripts/animate.py   (needs Pillow and DejaVu Sans Mono)
 """
@@ -8,214 +13,179 @@ Run: python3 scripts/animate.py   (needs Pillow and DejaVu Sans Mono)
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
-COLS, ROWS = 64, 17
-GROUND = 15  # row of the ground line
-FONT = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 16)
-CW, CH = 10, 19
-BG = (13, 17, 23)
+COLS, ROWS = 82, 6
+GROUND = 4  # the caption sits under the ground line
+FONT = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18)
+CW, CH = 11, 22
+PAD = 6
+KEY = (1, 2, 3)  # the transparent background
 C = {
-    "skin": (232, 184, 150),
-    "spot": (200, 70, 70),
-    "brow": (150, 110, 85),
-    "pants": (140, 110, 70),
-    "eye": (235, 240, 255),
-    "club": (166, 98, 48),
-    "hat": (200, 160, 100),
-    "shirt": (91, 141, 214),
-    "vskin": (240, 205, 170),
-    "gold": (255, 210, 60),
-    "text": (201, 209, 217),
-    "bonk": (255, 123, 114),
-    "star": (255, 230, 120),
-    "ground": (70, 80, 90),
+    "brug": (196, 120, 80),
+    "spot": (200, 60, 60),
+    "club": (140, 90, 45),
+    "vill": (70, 120, 200),
+    "gold": (224, 168, 0),
+    "text": (139, 148, 158),
+    "bonk": (220, 70, 60),
+    "line": (139, 148, 158),
 }
 
-# Brug: (text, mask) rows. Mask letters pick a colour; an unmarked character is skin.
-BRUG = [
-    ("     _.----._     ", "                  "),
-    ("   .' .:.:.  '.   ", "      rrrrr       "),
-    ("  |  ~~~  ~~~  |  ", "     bbb  bbb     "),
-    ("  |  (o)  (o)  |  ", "      e    e      "),
-    ("  |     ,)     |  ", "                  "),
-    ("  |   .____.   |  ", "                  "),
-    ("   '.:::::::.'    ", "     bbbbbbb      "),
-    (" ____|      |____ ", "                  "),
-    ("/                \\", "                  "),
-    ("|  |  .    .  |  |", "                  "),
-    ("\\_|          |_/ ", "                  "),
-    ("   |___||___|     ", "   pppppppppp     "),
-    ("   |__|  |__|     ", "   pppp  pppp     "),
-]
-MASK = {"s": "skin", "r": "spot", "b": "brow", "e": "eye", "p": "pants", " ": None}
-
-# The club, drawn from Brug's right hand.
-CLUB_UP = ["    ##", "   ##", "  //", " //", "//"]          # raised over the shoulder
-CLUB_SWING = ["           ==##", "       .=='", "   .=='", "=='"]  # swung up into a head
-CLUB_DOWN = ["\\\\", "  ##"]                                   # resting on the ground
-
-VILLAGER = [
-    ("  _____ ", "  hhhhh "),
-    (" /_____\\", " hhhhhhh"),
-    ("  (o o) ", "  vvvvv "),
-    ("  ( - ) ", "  vvvvv "),
-    ("  /|=|\\ ", "  ttttt "),
-    (" / |=| \\", " t ttt t"),
-    ("   | |  ", "   t t  "),
-    ("   / \\  ", "   t t  "),
-]
-VILLAGER_HIT = [VILLAGER[0], VILLAGER[1], ("  (x x) ", "  vvvvv "), ("  ( o ) ", "  vvvvv ")] + VILLAGER[4:]
-VILLAGER_DOWN = [
-    ("  _____       ", "  hhhhh       "),
-    (" /_____\\(x_x)=|=|=<", " hhhhhhhvvvvvtttttt"),
-]
-VMASK = {"h": "hat", "v": "vskin", "t": "shirt", " ": None}
+# Brug, three rows tall. The head's ".:." is his bald, spotty crown.
+BRUG = {
+    "stand": [" .:. ", "(ò_ó)", "/| |\\"],
+    "walk": [" .:. ", "(ò_ó)", "<| |>"],
+    "swing": [" .:. ", "(ò ó)", "/| |\\"],
+    "happy": [" .:. ", "(^‿^)", "/| |\\"],
+}
+VILLAGER = [" _^_ ", "(o.o)", " /|\\ "]
+VILLAGER_HIT = ["     ", "(x_x)", " /|\\ "]
+VILLAGER_DOWN = "_(x_x)_"
+V_START, V_STEP = 16, 14
+BRUG_GAP = 8  # Brug stands this many columns left of the villager he bonks
 
 
 class Frame:
     def __init__(self):
-        self.cells = [[(" ", None) for _ in range(COLS)] for _ in range(ROWS)]
+        self.cells = [[(" ", None)] * COLS for _ in range(ROWS)]
 
     def put(self, row, col, text, colour):
+        line = self.cells[row] = list(self.cells[row])
         for i, ch in enumerate(text):
-            c = col + i
-            if ch != " " and 0 <= row < ROWS and 0 <= c < COLS:
-                self.cells[row][c] = (ch, colour)
-
-    def sprite(self, rows, top, left, mask_map, mask_default=None):
-        for r, row in enumerate(rows):
-            if isinstance(row, tuple):
-                text, mask = row
-                fill = next((k for k in mask_map if k != " "), None)
-                for i, ch in enumerate(text):
-                    m = mask[i] if i < len(mask) else " "
-                    # An unmarked character takes the sprite's first colour.
-                    colour = mask_map.get(m) or mask_map.get(fill) or mask_default
-                    if ch != " " and colour:
-                        self.put(top + r, left + i, ch, colour)
-            else:
-                self.put(top + r, left, row, mask_default)
+            if ch != " " and 0 <= col + i < COLS:
+                line[col + i] = (ch, colour)
 
     def text(self):
         return "\n".join("".join(ch for ch, _ in row).rstrip() for row in self.cells)
 
     def image(self):
-        img = Image.new("RGB", (COLS * CW + 20, ROWS * CH + 16), BG)
+        img = Image.new("RGB", (COLS * CW + 2 * PAD, ROWS * CH + 2 * PAD), KEY)
         d = ImageDraw.Draw(img)
+        d.fontmode = "1"  # no anti-aliasing, so the transparent edge stays clean
         for r, row in enumerate(self.cells):
             for c, (ch, colour) in enumerate(row):
                 if ch != " ":
-                    d.text((10 + c * CW, 8 + r * CH), ch, font=FONT, fill=C[colour])
+                    d.text((PAD + c * CW, PAD + r * CH), ch, font=FONT, fill=C[colour])
         return img
 
 
-BRUG_LEFT, BRUG_TOP = 2, GROUND - len(BRUG)
-HAND_ROW, HAND_COL = BRUG_TOP + 10, BRUG_LEFT + 17
-V_TOP = GROUND - len(VILLAGER)
-V_HIT_COL = HAND_COL + 10  # the swung club's tip lands on this villager's head
+def brug(f, col, pose, club=None):
+    for r, line in enumerate(BRUG[pose]):
+        f.put(1 + r, col, line, "brug")
+    f.put(1, col + 1, ".:.", "spot")
+    if club == "carry":
+        f.put(1, col + 5, "#", "club")
+        f.put(2, col + 5, "/", "club")
+    elif club == "raise":
+        f.put(0, col + 5, "##", "club")
+        f.put(1, col + 5, "/", "club")
+    elif club == "hit":
+        f.put(2, col + 5, "==#", "club")
+    elif club == "pouch":
+        f.put(1, col + 6, "^", "gold")
+        f.put(2, col + 5, "(●)", "gold")
 
 
-def base(gold, caption, total):
+def scene(n, bonked, coins, caption):
+    """The ground, the caption, fallen villagers, standing villagers and coins on the ground."""
     f = Frame()
-    f.put(GROUND, 0, "_" * COLS, "ground")
-    f.sprite(BRUG, BRUG_TOP, BRUG_LEFT, MASK)
-    f.put(0, 1, caption, "text")
-    if total:
-        f.put(1, 1, f"gold: {'$' * gold}{' ' * (total - gold)}  {gold}/{total}", "gold")
+    f.put(GROUND, 0, "─" * COLS, "line")
+    f.put(GROUND + 1, 0, caption, "text")
+    for k in range(n):
+        v = V_START + k * V_STEP
+        if k < bonked:
+            f.put(3, v - 1, VILLAGER_DOWN, "vill")
+        else:
+            for r, line in enumerate(VILLAGER):
+                f.put(1 + r, v, line, "vill")
+    for c in coins:
+        f.put(3, c, "o", "gold")
     return f
 
 
-def club(f, pose):
-    if pose == "up":
-        f.sprite(CLUB_UP, HAND_ROW - len(CLUB_UP) + 1, HAND_COL, {}, "club")
-    elif pose == "swing":
-        f.sprite(CLUB_SWING, HAND_ROW - len(CLUB_SWING) + 1, HAND_COL, {}, "club")
-    else:
-        f.sprite(CLUB_DOWN, HAND_ROW + 1, HAND_COL, {}, "club")
-
-
-def frames_for(total):
-    out = []  # (Frame, duration ms)
-    if total == 0:
-        caption = "brug: clean PR. Nobody gets bonked today."
-        for blink in (False, False, True, False):
-            f = base(0, caption, 0)
-            club(f, "down")
-            if blink:
-                f.put(BRUG_TOP + 3, BRUG_LEFT + 5, "(-)  (-)", "eye")
-            out.append((f, 900 if not blink else 150))
+def frames_for(n):
+    out = []
+    if n == 0:
+        caption = "brug: nothing to bonk today"
+        for pose, ms in (("stand", 1200), ("happy", 900)):
+            f = scene(0, 0, [], caption)
+            brug(f, 2, pose, "carry")
+            out.append((f, ms))
         return out
-    shown = min(total, 5)
-    caption = f"brug found {total} problem{'s' if total != 1 else ''}. One bonk each."
-    gold = 0
-    for n in range(shown):
-        # The villager walks in from the right.
-        for col in range(COLS - 9, V_HIT_COL - 1, -6):
-            f = base(gold, caption, shown)
-            club(f, "up")
-            f.sprite(VILLAGER, V_TOP, col, VMASK)
+    caption = f"brug: {n} problem{'s' if n != 1 else ''}, {n} bonk{'s' if n != 1 else ''}"
+    col, coins = 1, []
+    for k in range(n):
+        v = V_START + k * V_STEP
+        target = v - BRUG_GAP
+        # Walk up to the next villager.
+        step = 0
+        while col < target:
+            col = min(col + 2, target)
+            f = scene(n, k, coins, caption)
+            brug(f, col, "walk" if step % 2 else "stand", "carry")
             out.append((f, 90))
-        # Wind up, then the bonk.
-        f = base(gold, caption, shown)
-        club(f, "up")
-        f.sprite(VILLAGER, V_TOP, V_HIT_COL, VMASK)
-        f.put(V_TOP - 2, V_HIT_COL + 1, "?", "text")
-        out.append((f, 300))
-        f = base(gold, caption, shown)
-        club(f, "swing")
-        f.sprite(VILLAGER_HIT, V_TOP, V_HIT_COL, VMASK)
-        f.put(V_TOP - 2, V_HIT_COL - 1, "BONK!", "bonk")
-        f.put(V_TOP - 1, V_HIT_COL + 1, "* . *", "star")
-        out.append((f, 350))
-        # He sways, then faints.
-        f = base(gold, caption, shown)
-        club(f, "down")
-        f.sprite(VILLAGER_HIT, V_TOP, V_HIT_COL + 1, VMASK)
-        f.put(V_TOP - 1, V_HIT_COL + 2, ". * .", "star")
-        out.append((f, 200))
-        # Down he goes, and a coin pops out.
-        for step, (dr, dc) in enumerate([(-3, 3), (-5, 6), (-4, 9), (-1, 11)]):
-            f = base(gold, caption, shown)
-            club(f, "down")
-            f.sprite(VILLAGER_DOWN, GROUND - 2, V_HIT_COL, VMASK)
-            f.put(GROUND - 1 + dr, V_HIT_COL + 6 + dc, "$", "gold")
-            if step == 0:
-                f.put(GROUND - 4, V_HIT_COL + 8, "zzz", "text")
+            step += 1
+        # Raise the club.
+        f = scene(n, k, coins, caption)
+        brug(f, col, "stand", "raise")
+        out.append((f, 260))
+        # Bonk: the hat flies off.
+        f = scene(n, k + 1, coins, caption)
+        f.put(3, v - 1, "       ", "vill")
+        f.cells[3] = [(" ", None) if v - 1 <= i < v + 6 else cell for i, cell in enumerate(f.cells[3])]
+        for r, line in enumerate(VILLAGER_HIT):
+            f.put(1 + r, v, line, "vill")
+        f.put(0, v + 4, "_^_", "vill")
+        brug(f, col, "swing", "hit")
+        f.put(0, v - 1, "BONK!", "bonk")
+        out.append((f, 320))
+        # He faints; a coin pops up and drops beside him.
+        for coin_row, coin_col in ((0, v + 2), (1, v + 1), (2, v - 1), (3, v - 2)):
+            f = scene(n, k + 1, coins, caption)
+            brug(f, col, "stand", "carry")
+            f.put(coin_row, coin_col, "o", "gold")
+            if coin_row < 3:
+                f.put(2, v + 1, "* *", "gold")
             out.append((f, 110))
-        gold += 1
-        f = base(gold, caption, shown)
-        club(f, "down")
-        f.sprite(VILLAGER_DOWN, GROUND - 2, V_HIT_COL, VMASK)
-        f.put(GROUND - 4, V_HIT_COL + 8, "zzz", "text")
-        f.put(GROUND - 1, V_HIT_COL + 17, "$", "gold")
-        out.append((f, 500))
-    last = base(gold, caption, shown)
-    club(last, "down")
-    last.sprite(VILLAGER_DOWN, GROUND - 2, V_HIT_COL, VMASK)
-    last.put(GROUND - 4, V_HIT_COL + 8, "zzz", "text")
-    if total > shown:
-        last.put(2, 1, f"(+{total - shown} more, Brug's arm is tired)", "text")
-    out.append((last, 2500))
+        coins.append(v - 2)
+    # The coins roll back to Brug and become a pouch.
+    while coins:
+        coins = [c + 4 for c in coins if c + 4 < col]
+        f = scene(n, n, coins, caption)
+        brug(f, col, "stand", "carry")
+        out.append((f, 70))
+    f = scene(n, n, [], caption + f"  +{n} gold")
+    brug(f, col, "happy", "pouch")
+    out.append((f, 2600))
     return out
+
+
+def save_gif(frames, path):
+    # A fixed palette: index 0 is the transparent background, then the drawing colours.
+    pal = [KEY] + list(C.values())
+    flat = [v for rgb in pal for v in rgb] + [0] * (768 - 3 * len(pal))
+    p_img = Image.new("P", (1, 1))
+    p_img.putpalette(flat)
+    images = [f.image().quantize(palette=p_img, dither=Image.Dither.NONE) for f, _ in frames]
+    images[0].save(
+        path,
+        save_all=True,
+        append_images=images[1:],
+        duration=[ms for _, ms in frames],
+        loop=0,
+        transparency=0,
+        disposal=2,
+        optimize=False,
+    )
 
 
 def main():
     assets = Path(__file__).resolve().parent.parent / "assets"
     assets.mkdir(exist_ok=True)
-    for total in range(0, 6):
-        frames = frames_for(total)
-        images = [f.image() for f, _ in frames]
-        durations = [d for _, d in frames]
-        images[0].save(
-            assets / f"brug-{total}.gif",
-            save_all=True,
-            append_images=images[1:],
-            duration=durations,
-            loop=0,
-            optimize=False,
-            disposal=2,
-        )
-        (assets / f"brug-{total}.txt").write_text(frames[-1][0].text() + "\n")
-        print(total, len(images), "frames")
+    for n in range(6):
+        frames = frames_for(n)
+        save_gif(frames, assets / f"brug-{n}.gif")
+        (assets / f"brug-{n}.txt").write_text(frames[-1][0].text() + "\n")
+        print(n, len(frames), "frames")
 
 
 if __name__ == "__main__":
