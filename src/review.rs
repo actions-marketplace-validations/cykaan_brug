@@ -113,7 +113,7 @@ fn tools() -> Value {
 
 fn api_call(body: &Value) -> Result<Value> {
     let key = std::env::var("ANTHROPIC_API_KEY").map_err(|_| anyhow!("ANTHROPIC_API_KEY is not set"))?;
-    let base = std::env::var("GOZCU_API_URL").unwrap_or_else(|_| "https://api.anthropic.com".into());
+    let base = std::env::var("BRUG_API_URL").unwrap_or_else(|_| "https://api.anthropic.com".into());
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).try_proxy_from_env(true).build();
     let mut wait = 5;
     for attempt in 0..5 {
@@ -220,7 +220,7 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
 
 /// The review as Markdown, the way a PR comment would show it.
 pub fn markdown(r: &Review) -> String {
-    let mut out = format!("**gözcü** ({}) — {}\n\n", r.model, r.summary);
+    let mut out = format!("**brug** ({}) — {}\n\n", r.model, r.summary);
     if r.findings.is_empty() {
         out.push_str("No problems found.\n");
     }

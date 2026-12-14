@@ -8,7 +8,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "gozcu", about = "Review a pull request's diff with Claude")]
+#[command(name = "brug", about = "Review a pull request's diff with Claude")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,

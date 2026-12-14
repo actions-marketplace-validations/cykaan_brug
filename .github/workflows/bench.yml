@@ -38,13 +38,13 @@ jobs:
           for m in ${{ inputs.models }}; do
             for s in skills no-skills; do
               flag=""; [ "$s" = no-skills ] && flag="--no-skills"
-              ./target/release/gozcu bench --repos repos --out "out/$m-$s" --model "$m" $flag ${only:+--only "$only"} | tee -a out/summary.txt
+              ./target/release/brug bench --repos repos --out "out/$m-$s" --model "$m" $flag ${only:+--only "$only"} | tee -a out/summary.txt
             done
           done
       - name: Save the results
         if: always()
         run: |
-          git config user.name "gozcu bench"
+          git config user.name "brug bench"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           stamp=$(date -u +%Y%m%d-%H%M)
           mkdir -p "results/$stamp" && cp -r out/* "results/$stamp/" 2>/dev/null || true

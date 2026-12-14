@@ -1,5 +1,5 @@
 [package]
-name = "gozcu"
+name = "brug"
 version = "0.1.0"
 edition = "2021"
 description = "A small pull-request reviewer: reads a git diff, asks Claude, reports findings."
