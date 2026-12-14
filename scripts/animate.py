@@ -1,198 +1,324 @@
-"""Draw Brug's comment animation, a small strip in the spirit of a review bot's mascot line.
+"""Draw Brug's comment animation.
 
-Brug, a little bald brute with a wooden club, walks along a line of villagers, one per problem
-found (at most five). He bonks each on the head; the villager faints and drops a gold coin. At
-the end the coins roll back to Brug and turn into a pouch in his hand.
+Brug, a bald brute with a wooden club, walks along a line of villagers, one per problem found
+(at most five). He bonks each on the head; the villager collapses and drops a gold coin. At the
+end the coins roll back to Brug and turn into a pouch in his hand.
 
-Writes assets/brug-<n>.gif (transparent background, so it suits light and dark pages) and the
-last frame as text, assets/brug-<n>.txt, for n = 0..5.
+Every figure is character art: its shapes are sampled on a fine grid of small character cells,
+and each cell gets a character and a colour from how light that spot is, lit from the top left
+and darker towards the bottom and the edges, like shaded ASCII art.
+
+Writes assets/brug-<n>.gif (transparent background, for light and dark pages) and a plain-text
+last frame, assets/brug-<n>.txt, for n = 0..5.
 
 Run: python3 scripts/animate.py   (needs Pillow and DejaVu Sans Mono)
 """
 
+import math
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
-COLS, ROWS = 116, 10
-GROUND = 8  # the caption sits under the ground line
-FONT = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 15)
-CW, CH = 9, 18
-PAD = 6
-KEY = (1, 2, 3)  # the transparent background
-C = {
-    "brug": (170, 100, 60),   # Brug's outline
-    "skin": (235, 180, 140),  # the dots that fill bodies
-    "spot": (200, 60, 60),
-    "club": (140, 90, 45),
-    "vill": (70, 120, 200),
-    "gold": (224, 168, 0),
-    "text": (139, 148, 158),
-    "bonk": (220, 70, 60),
-    "line": (139, 148, 158),
+MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+ART_FONT = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 9)
+TEXT_FONT = ImageFont.truetype(MONO, 15)
+BIG_FONT = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18)
+CELL_W, CELL_H = 5, 7          # one art character
+WIDTH, HEIGHT = 1080, 250
+GROUND_Y = 215                  # pixel row of the ground line
+KEY = (1, 2, 3)                 # transparent background
+RAMP = ":+=x#%●"                # light to dark
+LEVELS = len(RAMP)
+
+BASE = {
+    "skin": (226, 150, 105),
+    "vskin": (238, 190, 150),
+    "pants": (110, 80, 50),
+    "shirt": (70, 120, 200),
+    "hat": (214, 176, 90),
+    "club": (150, 95, 45),
+    "gold": (236, 180, 20),
+    "dark": (60, 40, 35),
+    "spot": (190, 50, 50),
 }
-
-# Brug, eight rows tall: double-lined arms and legs, a body filled with skin-coloured dots,
-# and ".:." spots on his bald crown.
-TORSO = ["  /|...|\\  ", " //|...|\\\\ ", "   |...|   "]
-BRUG = {
-    "stand": ["    .:.    ", "   (ò_ó)   "] + TORSO + ["   |.|.|   ", "   |.|.|   ", "   '-''-'  "],
-    "walk": ["    .:.    ", "   (ò_ó)   "] + TORSO + ["   /./|.|  ", "  /./ |.|  ", "  '-' '-'  "],
-    "swing": ["    .:.    ", "   (ò ó)   "] + TORSO + ["   |.|.|   ", "   |.|.|   ", "   '-''-'  "],
-    "happy": ["    .:.    ", "   (^‿^)   "] + TORSO + ["   |.|.|   ", "   |.|.|   ", "   '-''-'  "],
-}
-VILLAGER = ["  _^_  ", " (o.o) ", " /|.|\\ ", "/ |.| \\", " |.|.| ", " |_|_| "]
-VILLAGER_HIT = ["       ", " (x_x) "] + VILLAGER[2:]
-VILLAGER_DOWN = "(x_x)=:=<"
-V_START, V_STEP = 15, 22
-BRUG_GAP = 13  # Brug stands this many columns left of the villager he bonks
+FLAT = {"text": (139, 148, 158), "line": (139, 148, 158), "bonk": (220, 70, 60), "star": (240, 190, 40)}
 
 
-def dots(f, row, col, text, line_colour, dot_colour):
-    """Put text, drawing its dots in the body colour."""
-    for i, ch in enumerate(text):
-        if ch != " ":
-            f.put(row, col + i, ch, dot_colour if ch in ".:" else line_colour)
+def shade_colour(name, level):
+    r, g, b = BASE[name]
+    k = 1.3 - 0.7 * level / (LEVELS - 1)
+    return (min(255, int(r * k)), min(255, int(g * k)), min(255, int(b * k)))
 
 
-class Frame:
+PALETTE = [KEY] + [shade_colour(n, lv) for n in BASE for lv in range(LEVELS)] + list(FLAT.values())
+
+
+# Shapes, in pixels: ("ellipse", cx, cy, rx, ry), ("poly", [(x, y), ...]), ("rect", x0, y0, x1, y1).
+def inside(shape, x, y):
+    kind = shape[0]
+    if kind == "ellipse":
+        _, cx, cy, rx, ry = shape
+        return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1
+    if kind == "rect":
+        _, x0, y0, x1, y1 = shape
+        return x0 <= x <= x1 and y0 <= y <= y1
+    pts = shape[1]
+    hit = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            hit = not hit
+        j = i
+    return hit
+
+
+def bbox(shape):
+    kind = shape[0]
+    if kind == "ellipse":
+        _, cx, cy, rx, ry = shape
+        return cx - rx, cy - ry, cx + rx, cy + ry
+    if kind == "rect":
+        return shape[1:]
+    xs = [p[0] for p in shape[1]]
+    ys = [p[1] for p in shape[1]]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def transform(shape, fn):
+    """Apply a point function to a shape; ellipses and rects become polygons."""
+    if shape[0] == "poly":
+        return ("poly", [fn(x, y) for x, y in shape[1]])
+    if shape[0] == "rect":
+        _, x0, y0, x1, y1 = shape
+        return ("poly", [fn(x0, y0), fn(x1, y0), fn(x1, y1), fn(x0, y1)])
+    _, cx, cy, rx, ry = shape
+    return ("poly", [fn(cx + rx * math.cos(a), cy + ry * math.sin(a)) for a in [i * math.pi / 12 for i in range(24)]])
+
+
+def thick_line(x0, y0, x1, y1, w0, w1):
+    dx, dy = x1 - x0, y1 - y0
+    n = math.hypot(dx, dy) or 1
+    px, py = -dy / n, dx / n
+    return ("poly", [(x0 + px * w0, y0 + py * w0), (x1 + px * w1, y1 + py * w1),
+                     (x1 - px * w1, y1 - py * w1), (x0 - px * w0, y0 - py * w0)])
+
+
+class Canvas:
     def __init__(self):
-        self.cells = [[(" ", None)] * COLS for _ in range(ROWS)]
+        self.cols = WIDTH // CELL_W
+        self.rows = HEIGHT // CELL_H
+        self.cells = {}  # (col, row) -> (char, colour)
+        self.texts = []  # (x, y, text, colour, font)
 
-    def put(self, row, col, text, colour):
-        line = self.cells[row] = list(self.cells[row])
-        for i, ch in enumerate(text):
-            if ch != " " and 0 <= col + i < COLS:
-                line[col + i] = (ch, colour)
+    def part(self, shape, colour, ox=0, oy=0):
+        """Fill a shape with shaded characters; ox, oy move it on the canvas."""
+        x0, y0, x1, y1 = bbox(shape)
+        x0, x1, y0, y1 = x0 + ox, x1 + ox, y0 + oy, y1 + oy
+        cx, w = (x0 + x1) / 2, max(1.0, (x1 - x0) / 2)
+        h = max(1.0, y1 - y0)
+        for row in range(max(0, int(y0 // CELL_H)), min(self.rows, int(y1 // CELL_H) + 1)):
+            for col in range(max(0, int(x0 // CELL_W)), min(self.cols, int(x1 // CELL_W) + 1)):
+                x, y = col * CELL_W + CELL_W / 2, row * CELL_H + CELL_H / 2
+                if not inside(shape, x - ox, y - oy):
+                    continue
+                v = (y - y0) / h                      # 0 at the top, 1 at the bottom
+                e = ((x - cx) / w) ** 2               # 0 in the middle, 1 at the edges
+                left = max(0.0, (cx - x) / w) * 0.15  # light comes from the top left
+                grain = ((col * 7 + row * 13) % 5) / 5 * 0.12
+                s = 0.10 + 0.55 * v + 0.35 * e - left + grain
+                level = max(0, min(LEVELS - 1, int(s * LEVELS)))
+                self.cells[(col, row)] = (RAMP[level], shade_colour(colour, level))
 
-    def text(self):
-        return "\n".join("".join(ch for ch, _ in row).rstrip() for row in self.cells)
+    def mark(self, x, y, char, colour):
+        col, row = int(x // CELL_W), int(y // CELL_H)
+        self.cells[(col, row)] = (char, colour if isinstance(colour, tuple) else shade_colour(colour, LEVELS - 1))
+
+    def text(self, x, y, text, colour, font=TEXT_FONT):
+        self.texts.append((x, y, text, FLAT[colour], font))
 
     def image(self):
-        img = Image.new("RGB", (COLS * CW + 2 * PAD, ROWS * CH + 2 * PAD), KEY)
+        img = Image.new("RGB", (WIDTH, HEIGHT), KEY)
         d = ImageDraw.Draw(img)
-        d.fontmode = "1"  # no anti-aliasing, so the transparent edge stays clean
-        for r, row in enumerate(self.cells):
-            for c, (ch, colour) in enumerate(row):
-                if ch != " ":
-                    d.text((PAD + c * CW, PAD + r * CH), ch, font=FONT, fill=C[colour])
+        d.fontmode = "1"
+        for (col, row), (ch, colour) in self.cells.items():
+            d.text((col * CELL_W, row * CELL_H - 1), ch, font=ART_FONT, fill=colour)
+        for x, y, t, colour, font in self.texts:
+            d.text((x, y), t, font=font, fill=colour)
         return img
 
 
-def brug(f, col, pose, club=None):
-    for r, line in enumerate(BRUG[pose]):
-        dots(f, r, col, line, "brug", "skin")
-    f.put(0, col + 4, ".:.", "spot")
-    f.put(1, col + 4, "ò ó" if pose in ("stand", "walk", "swing") else "^ ^", "brug")
-    f.put(1, col + 5, "_" if pose != "swing" else " ", "brug")
-    if pose == "happy":
-        f.put(1, col + 5, "‿", "brug")
-    if club == "carry":  # on the shoulder, held in the right hand
-        f.put(1, col + 11, "#", "club")
-        f.put(2, col + 10, "/", "club")
+# ---- figures (pixels, origin at the feet, negative y is up) ----
+
+def brug(c, x, pose="stand", club="carry", step=0):
+    g = GROUND_Y
+    stride = 8 if step % 2 else -8
+    # Legs in trousers, then boots; walking swings them apart.
+    c.part(thick_line(-11, -62, -11 - stride, -3, 9, 8), "pants", x, g)
+    c.part(thick_line(11, -62, 11 + stride, -3, 9, 8), "pants", x, g)
+    c.part(("rect", -20 - stride, -7, -2 - stride, 0), "dark", x, g)
+    c.part(("rect", 2 + stride, -7, 20 + stride, 0), "dark", x, g)
+    c.part(("rect", -24, -72, 24, -60), "pants", x, g)
+    # Bare torso, shoulders wider than the hips.
+    c.part(("poly", [(-34, -140), (34, -140), (25, -70), (-25, -70)]), "skin", x, g)
+    c.part(("rect", -7, -152, 7, -138), "skin", x, g)
+    # Left arm hangs down.
+    c.part(thick_line(-34, -136, -44, -80, 9, 7), "skin", x, g)
+    # Right arm: down, raised or swung, holding the club.
+    hand = {"carry": (40, -82), "raise": (44, -186), "hit": (78, -128), "pouch": (42, -84)}[club]
+    c.part(thick_line(34, -136, hand[0], hand[1], 9, 7), "skin", x, g)
+    if club == "carry":
+        c.part(thick_line(hand[0], hand[1], hand[0] + 22, hand[1] - 75, 3, 8), "club", x, g)
     elif club == "raise":
-        f.put(0, col + 11, "##", "club")
-        f.put(1, col + 11, "/", "club")
-        f.put(2, col + 10, "/", "club")
-    elif club == "hit":  # swung out level with a villager's head
-        f.put(3, col + 11, "==#", "club")
+        c.part(thick_line(hand[0], hand[1], hand[0] - 26, hand[1] - 34, 3, 9), "club", x, g)
+    elif club == "hit":
+        c.part(thick_line(hand[0], hand[1], hand[0] + 78, hand[1] - 6, 3, 9), "club", x, g)
     elif club == "pouch":
-        f.put(2, col + 11, "^", "gold")
-        f.put(3, col + 10, "(●)", "gold")
+        c.part(("ellipse", hand[0] + 6, hand[1] + 10, 11, 12), "gold", x, g)
+        c.part(("rect", hand[0] + 2, hand[1] - 6, hand[0] + 10, hand[1] - 1), "pants", x, g)
+    # Bald head, ears, face.
+    c.part(("ellipse", -24, -178, 5, 8), "skin", x, g)
+    c.part(("ellipse", 24, -178, 5, 8), "skin", x, g)
+    c.part(("ellipse", 0, -180, 24, 30), "skin", x, g)
+    for sx, sy in ((-8, -200), (-2, -204), (5, -199), (10, -203), (-12, -195), (2, -196)):
+        c.mark(x + sx, g + sy, "•", BASE["spot"])
+    for bx in (-13, -9, -5, 5, 9, 13):
+        c.mark(x + bx, g - 186, "▬", "dark")
+    if pose == "happy":
+        c.mark(x - 9, g - 179, "^", "dark")
+        c.mark(x + 9, g - 179, "^", "dark")
+        c.mark(x - 5, g - 165, "\\", "dark")
+        c.mark(x, g - 163, "_", "dark")
+        c.mark(x + 5, g - 165, "/", "dark")
+    else:
+        c.mark(x - 9, g - 179, "●", "dark")
+        c.mark(x + 9, g - 179, "●", "dark")
+        mouth = "o" if pose == "swing" else "▬"
+        for mx in (-4, 0, 4):
+            c.mark(x + mx, g - 164, mouth, "dark")
 
 
-def scene(n, bonked, coins, caption):
-    """The ground, the caption, fallen villagers, standing villagers and coins on the ground."""
-    f = Frame()
-    f.put(GROUND, 0, "─" * COLS, "line")
-    f.put(GROUND + 1, 0, caption, "text")
+HAT = ("poly", [(-20, -132), (20, -132), (0, -158)])
+
+
+def villager_shapes(with_hat):
+    return [
+        (("rect", -13, -48, -2, 0), "pants"),
+        (("rect", 2, -48, 13, 0), "pants"),
+        (("poly", [(-20, -100), (20, -100), (16, -46), (-16, -46)]), "shirt"),
+        (thick_line(-19, -96, -25, -58, 5, 4), "shirt"),
+        (thick_line(19, -96, 25, -58, 5, 4), "shirt"),
+        (("ellipse", 0, -118, 15, 18), "vskin"),
+    ] + ([(HAT, "hat")] if with_hat else [])
+
+
+def villager(c, x, state="stand"):
+    g = GROUND_Y
+    if state in ("stand", "hit"):
+        for shape, colour in villager_shapes(state == "stand"):
+            c.part(shape, colour, x, g)
+        eye = "x" if state == "hit" else "●"
+        c.mark(x - 6, g - 120, eye, "dark")
+        c.mark(x + 6, g - 120, eye, "dark")
+        if state == "hit":
+            c.mark(x, g - 108, "o", "dark")
+    else:  # collapsed: squashed into a heap, eyes crossed
+        squash = lambda px, py: (px * 1.25, py * 0.34)
+        for shape, colour in villager_shapes(False):
+            c.part(transform(shape, squash), colour, x, g)
+        c.mark(x - 7, g - 40, "x", "dark")
+        c.mark(x + 7, g - 40, "x", "dark")
+
+
+def coin(c, x, y):
+    c.part(("ellipse", 0, 0, 9, 9), "gold", x, y)
+
+
+# ---- the story ----
+
+V_START, V_STEP = 250, 170
+HIT_GAP = 140  # Brug stands this far left of the villager he bonks
+
+
+def scene(n, fallen, coins, caption, skip=None):
+    c = Canvas()
+    c.text(0, GROUND_Y + 10, caption, "text")
+    c.texts.append((0, GROUND_Y - 4, "_" * 216, FLAT["line"], ART_FONT))
     for k in range(n):
-        v = V_START + k * V_STEP
-        if k < bonked:
-            dots(f, GROUND - 1, v, VILLAGER_DOWN, "vill", "skin")
-        else:
-            for r, line in enumerate(VILLAGER):
-                dots(f, GROUND - len(VILLAGER) + r, v, line, "vill", "skin")
-    for c in coins:
-        f.put(GROUND - 1, c, "o", "gold")
-    return f
+        if k != skip:
+            villager(c, V_START + k * V_STEP, "down" if k < fallen else "stand")
+    for cx in coins:
+        coin(c, cx, GROUND_Y - 7)
+    return c
 
 
 def frames_for(n):
     out = []
     if n == 0:
         caption = "brug: nothing to bonk today"
-        for pose, ms in (("stand", 1200), ("happy", 900)):
-            f = scene(0, 0, [], caption)
-            brug(f, 3, pose, "carry")
-            out.append((f, ms))
+        for pose, ms in (("stand", 1400), ("happy", 900)):
+            c = scene(0, 0, [], caption)
+            brug(c, 60, pose)
+            out.append((c, ms))
         return out
     caption = f"brug: {n} problem{'s' if n != 1 else ''}, {n} bonk{'s' if n != 1 else ''}"
-    col, coins = 1, []
+    x, coins = 60, []
     for k in range(n):
-        v = V_START + k * V_STEP
-        target = v - BRUG_GAP
-        # Walk up to the next villager.
+        vx = V_START + k * V_STEP
+        target = vx - HIT_GAP
         step = 0
-        while col < target:
-            col = min(col + 2, target)
-            f = scene(n, k, coins, caption)
-            brug(f, col, "walk" if step % 2 else "stand", "carry")
-            out.append((f, 90))
+        while x < target:
+            x = min(x + 14, target)
+            c = scene(n, k, coins, caption)
+            brug(c, x, step=step + 1 if x < target else 0)
+            out.append((c, 80))
             step += 1
-        # Raise the club.
-        f = scene(n, k, coins, caption)
-        brug(f, col, "stand", "raise")
-        out.append((f, 260))
-        # Bonk: the hat flies off.
-        top = GROUND - len(VILLAGER)
-        f = scene(n, k, coins, caption)
-        for r in range(len(VILLAGER)):
-            f.cells[top + r] = [(" ", None) if v <= i < v + 7 else cell for i, cell in enumerate(f.cells[top + r])]
-        for r, line in enumerate(VILLAGER_HIT):
-            dots(f, top + r, v, line, "vill", "skin")
-        f.put(0, v + 6, "_^_", "vill")
-        brug(f, col, "swing", "hit")
-        f.put(0, v - 3, "BONK!", "bonk")
-        out.append((f, 320))
-        # He faints; a coin pops out of his head and drops beside him.
-        path = ((top, v + 3), (top + 1, v + 1), (GROUND - 3, v - 1), (GROUND - 1, v - 2))
-        for coin_row, coin_col in path:
-            f = scene(n, k + 1, coins, caption)
-            brug(f, col, "stand", "carry")
-            f.put(coin_row, coin_col, "o", "gold")
-            if coin_row < GROUND - 1:
-                f.put(GROUND - 2, v + 1, "* * *", "gold")
-            out.append((f, 110))
-        coins.append(v - 2)
+        c = scene(n, k, coins, caption)
+        brug(c, x, club="raise")
+        out.append((c, 260))
+        # BONK: the hat flies off.
+        c = scene(n, k, coins, caption, skip=k)
+        villager(c, vx, "hit")
+        c.part(HAT, "hat", vx + 22, GROUND_Y - 38)
+        brug(c, x, pose="swing", club="hit")
+        c.text(vx - 80, 4, "BONK!", "bonk", BIG_FONT)
+        out.append((c, 330))
+        # He collapses with stars; a coin pops out and lands beside him.
+        path = [(vx + 6, GROUND_Y - 150), (vx + 22, GROUND_Y - 118), (vx + 36, GROUND_Y - 60), (vx + 44, GROUND_Y - 7)]
+        for i, (px, py) in enumerate(path):
+            c = scene(n, k + 1, coins, caption)
+            brug(c, x)
+            coin(c, px, py)
+            if i < 3:
+                c.text(vx - 22, GROUND_Y - 72, "* * *", "star")
+            out.append((c, 110))
+        coins.append(vx + 44)
     # The coins roll back to Brug and become a pouch.
     while coins:
-        coins = [c + 4 for c in coins if c + 4 < col]
-        f = scene(n, n, coins, caption)
-        brug(f, col, "stand", "carry")
-        out.append((f, 70))
-    f = scene(n, n, [], caption + f"  +{n} gold")
-    brug(f, col, "happy", "pouch")
-    out.append((f, 2600))
+        coins = [cx - 40 for cx in coins if cx - 40 > x + 50]
+        c = scene(n, n, coins, caption)
+        brug(c, x)
+        out.append((c, 70))
+    c = scene(n, n, [], caption + f"   +{n} gold")
+    brug(c, x, pose="happy", club="pouch")
+    out.append((c, 2600))
     return out
 
 
+def text_frame(n):
+    if n == 0:
+        return "brug: nothing to bonk today\n  (ò_ó)/#\n"
+    return (f"brug: {n} problem{'s' if n != 1 else ''}, {n} bonk{'s' if n != 1 else ''}, +{n} gold\n"
+            "  (^‿^)(●)   " + "  _(x_x)_" * n + "\n")
+
+
 def save_gif(frames, path):
-    # A fixed palette: index 0 is the transparent background, then the drawing colours.
-    pal = [KEY] + list(C.values())
-    flat = [v for rgb in pal for v in rgb] + [0] * (768 - 3 * len(pal))
-    p_img = Image.new("P", (1, 1))
-    p_img.putpalette(flat)
-    images = [f.image().quantize(palette=p_img, dither=Image.Dither.NONE) for f, _ in frames]
-    images[0].save(
-        path,
-        save_all=True,
-        append_images=images[1:],
-        duration=[ms for _, ms in frames],
-        loop=0,
-        transparency=0,
-        disposal=2,
-        optimize=False,
-    )
+    flat = [v for rgb in PALETTE for v in rgb] + [0] * (768 - 3 * len(PALETTE))
+    pal = Image.new("P", (1, 1))
+    pal.putpalette(flat)
+    images = [c.image().quantize(palette=pal, dither=Image.Dither.NONE) for c, _ in frames]
+    images[0].save(path, save_all=True, append_images=images[1:], duration=[ms for _, ms in frames],
+                   loop=0, transparency=0, disposal=2, optimize=False)
 
 
 def main():
@@ -201,7 +327,7 @@ def main():
     for n in range(6):
         frames = frames_for(n)
         save_gif(frames, assets / f"brug-{n}.gif")
-        (assets / f"brug-{n}.txt").write_text(frames[-1][0].text() + "\n")
+        (assets / f"brug-{n}.txt").write_text(text_frame(n))
         print(n, len(frames), "frames")
 
 
