@@ -138,8 +138,11 @@ class Canvas:
 
     def redden(self, x, y):
         """A spot: the skin character stays where it is, only turned red."""
-        key = (int(x // CELL_W), int(y // CELL_H))
-        if key in self.cells:
+        col, row = int(x // CELL_W), int(y // CELL_H)
+        key = (col, row)
+        # Never on the outline: every neighbour must be part of the figure too.
+        around = [(col + dc, row + dr) for dc in (-1, 0, 1) for dr in (-1, 0, 1) if dc or dr]
+        if key in self.cells and all(n in self.cells for n in around):
             self.cells[key] = (self.cells[key][0], BASE["spot"])
 
     def text(self, x, y, text, colour, font=TEXT_FONT):
@@ -189,8 +192,8 @@ def brug(c, x, pose="stand", club="carry", step=0):
     c.part(("ellipse", 24, -178, 5, 8), "skin", x, g)
     c.part(("ellipse", 0, -180, 24, 30), "skin", x, g)
     # Spots as on his face: a cluster on the forehead and some on both cheeks.
-    spots = ((-11, -199), (-5, -202), (1, -197), (-8, -193), (6, -204), (10, -196), (-2, -207),
-             (-17, -172), (-13, -167), (-18, -164), (16, -173), (19, -166), (13, -164))
+    spots = ((-7, -199), (2, -203), (-2, -194), (7, -198),
+             (-13, -168), (-9, -172), (13, -168), (9, -172))
     for sx, sy in spots:
         c.redden(x + sx, g + sy)
     if pose == "happy":
