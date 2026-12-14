@@ -131,6 +131,14 @@ class Canvas:
                 level = max(0, min(LEVELS - 1, int(s * LEVELS)))
                 self.cells[(col, row)] = (RAMP[level], shade_colour(colour, level))
 
+    def blob(self, shape, char, colour, ox=0, oy=0):
+        """Fill a shape with one character in one colour (no shading)."""
+        x0, y0, x1, y1 = bbox(shape)
+        for row in range(max(0, int((y0 + oy) // CELL_H)), min(self.rows, int((y1 + oy) // CELL_H) + 1)):
+            for col in range(max(0, int((x0 + ox) // CELL_W)), min(self.cols, int((x1 + ox) // CELL_W) + 1)):
+                if inside(shape, col * CELL_W + CELL_W / 2 - ox, row * CELL_H + CELL_H / 2 - oy):
+                    self.cells[(col, row)] = (char, colour)
+
     def mark(self, x, y, char, colour):
         col, row = int(x // CELL_W), int(y // CELL_H)
         self.cells[(col, row)] = (char, colour if isinstance(colour, tuple) else shade_colour(colour, LEVELS - 1))
@@ -212,16 +220,29 @@ def villager_shapes(with_hat):
     ] + ([(HAT, "hat")] if with_hat else [])
 
 
-def villager(c, x, state="stand"):
+def villager(c, x, state="stand", fear=0.0):
+    """fear, 0 to 1, swells his eyes like an old cartoon as Brug closes in."""
     g = GROUND_Y
     if state in ("stand", "hit"):
         for shape, colour in villager_shapes(state == "stand"):
             c.part(shape, colour, x, g)
-        eye = "x" if state == "hit" else "●"
-        c.mark(x - 6, g - 120, eye, "dark")
-        c.mark(x + 6, g - 120, eye, "dark")
         if state == "hit":
+            c.mark(x - 6, g - 120, "x", "dark")
+            c.mark(x + 6, g - 120, "x", "dark")
             c.mark(x, g - 108, "o", "dark")
+        elif fear <= 0:
+            c.mark(x - 6, g - 120, "●", "dark")
+            c.mark(x + 6, g - 120, "●", "dark")
+        else:
+            rx, ry = 2.5 + 5.5 * fear, 3.5 + 15 * fear  # tall, popping cartoon eyes
+            gap = 5 + 5 * fear
+            for ex in (-gap, gap):
+                cy = -121 - 6 * fear
+                c.blob(("ellipse", ex, cy, rx, ry), "●", BASE["white"], x, g)
+                c.blob(("ellipse", ex, cy + 2, 1 + 2 * fear, 1.5 + 4 * fear), "●", shade_colour("dark", LEVELS - 1), x, g)
+                c.mark(x + ex, g + cy + 2, "●", "dark")
+            if fear >= 1:
+                c.text(x - 4, g - 178, "!", "bonk", BIG_FONT)
     else:  # collapsed: squashed into a heap, eyes crossed
         squash = lambda px, py: (px * 1.25, py * 0.34)
         for shape, colour in villager_shapes(False):
@@ -240,13 +261,13 @@ V_START, V_STEP = 250, 170
 HIT_GAP = 140  # Brug stands this far left of the villager he bonks
 
 
-def scene(n, fallen, coins, caption, skip=None):
+def scene(n, fallen, coins, caption, skip=None, fear=0.0):
     c = Canvas()
     c.text(0, GROUND_Y + 10, caption, "text")
     c.texts.append((0, GROUND_Y - 4, "_" * 216, FLAT["line"], ART_FONT))
     for k in range(n):
         if k != skip:
-            villager(c, V_START + k * V_STEP, "down" if k < fallen else "stand")
+            villager(c, V_START + k * V_STEP, "down" if k < fallen else "stand", fear if k == fallen else 0.0)
     for cx in coins:
         coin(c, cx, GROUND_Y - 7)
     return c
@@ -269,11 +290,12 @@ def frames_for(n):
         step = 0
         while x < target:
             x = min(x + 14, target)
-            c = scene(n, k, coins, caption)
+            fear = max(0.0, 1 - (target - x) / 120) * 0.8
+            c = scene(n, k, coins, caption, fear=fear)
             brug(c, x, step=step + 1 if x < target else 0)
             out.append((c, 80))
             step += 1
-        c = scene(n, k, coins, caption)
+        c = scene(n, k, coins, caption, fear=1.0)
         brug(c, x, club="raise")
         out.append((c, 260))
         # BONK: the hat flies off.
