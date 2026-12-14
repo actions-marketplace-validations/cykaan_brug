@@ -136,6 +136,12 @@ class Canvas:
         col, row = int(x // CELL_W), int(y // CELL_H)
         self.cells[(col, row)] = (char, colour if isinstance(colour, tuple) else shade_colour(colour, LEVELS - 1))
 
+    def redden(self, x, y):
+        """A spot: the skin character stays where it is, only turned red."""
+        key = (int(x // CELL_W), int(y // CELL_H))
+        if key in self.cells:
+            self.cells[key] = (self.cells[key][0], BASE["spot"])
+
     def text(self, x, y, text, colour, font=TEXT_FONT):
         self.texts.append((x, y, text, FLAT[colour], font))
 
@@ -186,7 +192,7 @@ def brug(c, x, pose="stand", club="carry", step=0):
     spots = ((-11, -199), (-5, -202), (1, -197), (-8, -193), (6, -204), (10, -196), (-2, -207),
              (-17, -172), (-13, -167), (-18, -164), (16, -173), (19, -166), (13, -164))
     for sx, sy in spots:
-        c.mark(x + sx, g + sy, ".", BASE["spot"])
+        c.redden(x + sx, g + sy)
     if pose == "happy":
         c.mark(x - 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
         c.mark(x + 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
