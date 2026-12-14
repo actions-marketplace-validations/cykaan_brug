@@ -218,9 +218,23 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
     bail!("no report after {} turns", opts.max_turns)
 }
 
+/// Brug's animation for a review with `n` problems: one bonk per problem, at most five.
+const ART: [&str; 6] = [
+    include_str!("../assets/brug-0.txt"),
+    include_str!("../assets/brug-1.txt"),
+    include_str!("../assets/brug-2.txt"),
+    include_str!("../assets/brug-3.txt"),
+    include_str!("../assets/brug-4.txt"),
+    include_str!("../assets/brug-5.txt"),
+];
+const ART_URL: &str = "https://raw.githubusercontent.com/cykaan/brug/main/assets";
+
 /// The review as Markdown, the way a PR comment would show it.
 pub fn markdown(r: &Review) -> String {
-    let mut out = format!("**brug** ({}) — {}\n\n", r.model, r.summary);
+    let problems = r.findings.iter().filter(|f| f.severity != "pre_existing").count();
+    let n = problems.min(5);
+    let mut out = format!("<img src=\"{ART_URL}/brug-{n}.gif\" alt=\"Brug bonks {problems} villager(s)\" width=\"480\">\n\n");
+    out.push_str(&format!("**brug** ({}) — {}\n\n", r.model, r.summary));
     if r.findings.is_empty() {
         out.push_str("No problems found.\n");
     }
@@ -234,6 +248,7 @@ pub fn markdown(r: &Review) -> String {
             out.push_str(&format!("  Example: {}\n", f.example));
         }
     }
+    out.push_str(&format!("\n<details><summary>Brug's club</summary>\n\n```text\n{}```\n</details>\n", ART[n]));
     out.push_str(&format!(
         "\n<sub>{} calls, {} tool calls, ${:.4}, {:.0}s</sub>\n",
         r.usage.calls, r.usage.tool_calls, r.cost_usd, r.seconds
