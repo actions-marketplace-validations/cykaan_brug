@@ -17,7 +17,7 @@ struct Cli {
 #[derive(clap::Args, Clone)]
 struct Common {
     /// claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5
-    #[arg(long, default_value = "claude-sonnet-5-5")]
+    #[arg(long, default_value = "claude-haiku-5-5")]
     model: String,
     /// Folder of skill files (Markdown) loaded into the system prompt.
     #[arg(long, default_value = "skills")]

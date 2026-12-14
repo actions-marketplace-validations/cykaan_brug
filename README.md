@@ -8,7 +8,7 @@ repository at the PR's head, and prints the problems it found.
 ANTHROPIC_API_KEY=... brug review --repo path/to/repo --base origin/main --head my-branch --title "fix: ..."
 ```
 
-`--model` picks the model (`claude-haiku-5-5`, `claude-sonnet-5-5` by default, `claude-opus-5-5`);
+`--model` picks the model (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`; Haiku with the skills is the default);
 `--no-skills` reviews without the skill files.
 
 ## Benchmark
