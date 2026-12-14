@@ -1,0 +1,85 @@
+[
+  {
+    "id": "safe-608",
+    "repo": "safe-anything",
+    "base": "5111215",
+    "head": "1cbb084",
+    "title": "fix(code): report PHP rand, mt_rand, uniqid, lcg_value and str_shuffle secrets in code.insecure-random",
+    "bugs": [
+      {"id": "case", "what": "PHP function names are case-insensitive; RAND()/MT_RAND() are missed", "keys": ["case-insensitive", "case insensitive", "RAND(", "uppercase", "upper case", "letter case", "(?i"]},
+      {"id": "statement", "what": "[^\\n]* crosses into the next statement: $token = random_bytes(32); $n = rand() is a false positive, and a count exemption can hide a later real token", "keys": ["statement", "semicolon", "`;`", "same line", "rest of the line", "crosses"]},
+      {"id": "subscript", "what": "$config['csrf_token'] = rand() is missed: the ] between the quote and = is not allowed", "keys": ["subscript", "]", "array key assignment", "$config["]},
+      {"id": "array-entry", "what": "the match crosses array entries: ['token' => random_bytes(32), 'count' => rand()] is a false positive", "keys": ["array entr", "next entry", "=>", "another key", "other key"]}
+    ]
+  },
+  {
+    "id": "unslop-1618",
+    "repo": "unslop-anything",
+    "base": "40d83a6",
+    "head": "421eae1",
+    "title": "fix(detect): read HTML tag and attribute names in any case in nested-cards",
+    "bugs": [
+      {"id": "mixed-case-card", "what": "a mixed-case card tag (<Ion-Card>) is kept as written by lowerHtmlNames and not recognised as a card", "keys": ["mixed-case", "mixed case", "Ion-Card", "lowercase letter"]}
+    ]
+  },
+  {
+    "id": "unslop-1619a",
+    "repo": "unslop-anything",
+    "base": "40d83a6",
+    "head": "529d659",
+    "title": "fix(detect): read HTML tag and attribute names in any case in accent-word",
+    "bugs": [
+      {"id": "templates", "what": ".html.erb and .blade.php templates are not normalised", "keys": [".erb", "blade"]},
+      {"id": "unquoted-value", "what": "unquoted attribute values (id=SR-ONLY) are lowercased, so the sr-only exclusion skips a visible accent", "keys": ["unquoted", "SR-ONLY", "attribute value"]},
+      {"id": "mixed-class", "what": "a mixed-case class attribute name (ClAsS=) is not read as the class", "keys": ["ClAsS", "mixed-case", "mixed case", "class attribute name"]}
+    ]
+  },
+  {
+    "id": "unslop-1619b",
+    "repo": "unslop-anything",
+    "base": "40d83a6",
+    "head": "a26f15c",
+    "title": "fix(detect): read HTML tag and attribute names in any case in accent-word (second round)",
+    "bugs": [
+      {"id": "role-button", "what": "role=BUTTON now keeps its case, but clickable-div's role check accepts only lowercase values, so it is reported", "keys": ["role=BUTTON", "role", "clickable-div"]},
+      {"id": "data-sr-only", "what": "DATA-SR-ONLY=\"false\" is lowered to data-sr-only, which the \\bsr-only\\b exclusion test on all attributes then matches", "keys": ["data-sr-only", "DATA-SR-ONLY", "attribute name"]},
+      {"id": "data-class", "what": "the case-insensitive class regex matches data-CLASS= before the real class attribute", "keys": ["data-CLASS", "data-class", "substring of another attribute"]}
+    ]
+  },
+  {
+    "id": "unslop-1621",
+    "repo": "unslop-anything",
+    "base": "40d83a6",
+    "head": "5c184f8",
+    "title": "fix(detect): read HTML tag and attribute names in any case in static-badge",
+    "bugs": [
+      {"id": "templates", "what": ".html.erb and .blade.php templates are not normalised", "keys": [".erb", "blade"]}
+    ]
+  },
+  {
+    "id": "sleepy-305",
+    "repo": "sleepytoken",
+    "base": "3cb96d1",
+    "head": "1bf9a26",
+    "title": "fix(util): show the home folder as ~, not ~/ or ~/''",
+    "bugs": [
+      {"id": "literal-tilde", "what": "a relative path literally named ~ also becomes a bare ~ and is no longer quoted, so the shell expands it to home", "keys": ["literal", "named `~`", "named ~", "relative path", "'~'"]}
+    ]
+  },
+  {
+    "id": "sleepy-307",
+    "repo": "sleepytoken",
+    "base": "3cb96d1",
+    "head": "cc0542d",
+    "title": "fix(cli): take --reserve 20% like --reserve 20",
+    "bugs": [
+      {"id": "ci-agent", "what": "the dry-run test needs a coding agent on PATH; CI has none, so it fails there", "keys": ["PATH", "no coding agent", "agent installed", "CI"]}
+    ]
+  },
+  {"id": "clean-safe-605", "repo": "safe-anything", "base": "5111215", "head": "57f442e", "title": "fix(secrets): report a Twilio API key after an escaped \\n, \\r or \\t", "bugs": []},
+  {"id": "clean-safe-606", "repo": "safe-anything", "base": "5111215", "head": "99a97fa", "title": "fix(secrets): report a Postman API key after an escaped \\n, \\r or \\t", "bugs": []},
+  {"id": "clean-safe-607", "repo": "safe-anything", "base": "5111215", "head": "514f062", "title": "fix(secrets): report a Doppler personal token after an escaped \\n, \\r or \\t", "bugs": []},
+  {"id": "clean-unslop-1620", "repo": "unslop-anything", "base": "40d83a6", "head": "7e109bc", "title": "fix(detect): read HTML tag and attribute names in any case in decorative-numbering", "bugs": []},
+  {"id": "clean-sleepy-306", "repo": "sleepytoken", "base": "3cb96d1", "head": "26d7d8c", "title": "fix(init): take 20% as a reserve answer, like 20", "bugs": []},
+  {"id": "clean-sleepy-308", "repo": "sleepytoken", "base": "3cb96d1", "head": "db74644", "title": "fix: show a reserve as it was set, not rounded", "bugs": []}
+]

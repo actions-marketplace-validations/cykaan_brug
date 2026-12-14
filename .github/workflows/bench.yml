@@ -1,0 +1,55 @@
+name: bench
+
+# Runs the benchmark: every case, for each model, with and without the skills.
+# Needs the ANTHROPIC_API_KEY secret. Results are committed to the `results` branch.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: models to run, space-separated
+        default: claude-haiku-5-5 claude-sonnet-5-5 claude-opus-5-5
+      only:
+        description: only cases whose id contains this text (empty for all)
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the reviewed repositories
+        run: |
+          mkdir -p repos
+          for r in safe-anything unslop-anything sleepytoken; do
+            git clone -q --filter=blob:none https://github.com/cykaan/$r repos/$r
+            git -C repos/$r fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+          done
+      - name: Build
+        run: cargo build --release --locked
+      - name: Run
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          only="${{ inputs.only }}"
+          for m in ${{ inputs.models }}; do
+            for s in skills no-skills; do
+              flag=""; [ "$s" = no-skills ] && flag="--no-skills"
+              ./target/release/gozcu bench --repos repos --out "out/$m-$s" --model "$m" $flag ${only:+--only "$only"} | tee -a out/summary.txt
+            done
+          done
+      - name: Save the results
+        if: always()
+        run: |
+          git config user.name "gozcu bench"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          stamp=$(date -u +%Y%m%d-%H%M)
+          mkdir -p "results/$stamp" && cp -r out/* "results/$stamp/" 2>/dev/null || true
+          git fetch -q origin results || true
+          git switch -q -c results-new
+          git add -f results
+          git commit -q -m "bench $stamp" || exit 0
+          git push -q origin HEAD:results --force-with-lease=results || git push -q origin HEAD:refs/heads/results

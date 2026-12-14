@@ -1,0 +1,175 @@
+mod git;
+mod review;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use serde::Deserialize;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(name = "gozcu", about = "Review a pull request's diff with Claude")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(clap::Args, Clone)]
+struct Common {
+    /// claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5
+    #[arg(long, default_value = "claude-sonnet-5-5")]
+    model: String,
+    /// Folder of skill files (Markdown) loaded into the system prompt.
+    #[arg(long, default_value = "skills")]
+    skills: PathBuf,
+    /// Review without any skill files.
+    #[arg(long)]
+    no_skills: bool,
+    #[arg(long, default_value_t = 16)]
+    max_turns: usize,
+    #[arg(long, default_value_t = 20)]
+    context: usize,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Review base...head in a repository and print the findings.
+    Review {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long, default_value = "HEAD")]
+        head: String,
+        #[arg(long, default_value = "")]
+        title: String,
+        /// Print JSON instead of Markdown.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Run every case of a benchmark file and write the reviews and a score.
+    Bench {
+        #[arg(long, default_value = "bench/cases.json")]
+        cases: PathBuf,
+        /// Folder that holds the repositories named in the cases.
+        #[arg(long)]
+        repos: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Only cases whose id contains this text.
+        #[arg(long)]
+        only: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Deserialize)]
+struct Case {
+    id: String,
+    repo: String,
+    base: String,
+    head: String,
+    title: String,
+    bugs: Vec<Bug>,
+}
+
+#[derive(Deserialize)]
+struct Bug {
+    id: String,
+    keys: Vec<String>,
+}
+
+fn load_skills(dir: &Path) -> Result<String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading skills from {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .collect();
+    files.sort();
+    let mut out = String::from("# Review skills\n\nUse the skills that fit the change.\n");
+    for f in files {
+        out.push_str("\n\n");
+        out.push_str(&std::fs::read_to_string(&f)?);
+    }
+    Ok(out)
+}
+
+fn options(c: &Common, title: &str) -> Result<review::Options> {
+    Ok(review::Options {
+        model: c.model.clone(),
+        skills: if c.no_skills { String::new() } else { load_skills(&c.skills)? },
+        title: title.to_string(),
+        max_turns: c.max_turns,
+        context_lines: c.context,
+    })
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Review { repo, base, head, title, json, common } => {
+            let r = review::review(&git::Repo::new(&repo, &head)?, &base, &options(&common, &title)?)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                print!("{}", review::markdown(&r));
+            }
+        }
+        Cmd::Bench { cases, repos, out, only, common } => {
+            let cases: Vec<Case> = serde_json::from_str(&std::fs::read_to_string(&cases)?)?;
+            std::fs::create_dir_all(&out)?;
+            let mut rows = Vec::new();
+            let (mut found, mut total, mut extra, mut cost) = (0, 0, 0, 0.0);
+            for case in cases.iter().filter(|c| only.as_ref().is_none_or(|o| c.id.contains(o.as_str()))) {
+                eprintln!("{} {} ...", common.model, case.id);
+                let repo = git::Repo::new(&repos.join(&case.repo), &case.head)?;
+                let r = match review::review(&repo, &case.base, &options(&common, &case.title)?) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("  failed: {e:#}");
+                        rows.push(json!({"case": case.id, "error": format!("{e:#}")}));
+                        continue;
+                    }
+                };
+                std::fs::write(out.join(format!("{}.json", case.id)), serde_json::to_string_pretty(&r)?)?;
+                std::fs::write(out.join(format!("{}.md", case.id)), review::markdown(&r))?;
+                // A finding matches a known bug when its text holds one of the bug's key phrases.
+                // This is a first pass; every result is read by hand before it counts.
+                let texts: Vec<String> = r
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity != "pre_existing")
+                    .map(|f| format!("{} {} {}", f.title, f.body, f.example).to_lowercase())
+                    .collect();
+                let mut used = vec![false; texts.len()];
+                let mut hit = Vec::new();
+                for bug in &case.bugs {
+                    if let Some(i) = texts.iter().position(|t| bug.keys.iter().any(|k| t.contains(&k.to_lowercase()))) {
+                        used[i] = true;
+                        hit.push(bug.id.clone());
+                    }
+                }
+                let unmatched = used.iter().filter(|u| !**u).count();
+                found += hit.len();
+                total += case.bugs.len();
+                extra += unmatched;
+                cost += r.cost_usd;
+                eprintln!("  {}/{} known bugs, {} other findings, ${:.4}", hit.len(), case.bugs.len(), unmatched, r.cost_usd);
+                rows.push(json!({
+                    "case": case.id, "known": case.bugs.len(), "found": hit, "other_findings": unmatched,
+                    "cost_usd": r.cost_usd, "seconds": r.seconds, "usage": r.usage
+                }));
+            }
+            let summary = json!({
+                "model": common.model, "skills": !common.no_skills,
+                "known_bugs_found": found, "known_bugs": total, "other_findings": extra,
+                "cost_usd": cost, "cases": rows
+            });
+            std::fs::write(out.join("summary.json"), serde_json::to_string_pretty(&summary)?)?;
+            println!("{} skills={} found {found}/{total} known bugs, {extra} other findings, ${cost:.4}", common.model, !common.no_skills);
+        }
+    }
+    Ok(())
+}

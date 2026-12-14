@@ -1,0 +1,242 @@
+//! One review: the diff goes to Claude with the skills as the system prompt; Claude may read
+//! files and search the repository through tools, and ends by calling `report`.
+
+use crate::git::Repo;
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Finding {
+    pub file: String,
+    #[serde(default)]
+    pub line: Option<u64>,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub example: String,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub calls: u64,
+    pub tool_calls: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Review {
+    pub model: String,
+    pub findings: Vec<Finding>,
+    pub summary: String,
+    pub usage: Usage,
+    pub cost_usd: f64,
+    pub seconds: f64,
+}
+
+pub struct Options {
+    pub model: String,
+    pub skills: String,
+    pub title: String,
+    pub max_turns: usize,
+    pub context_lines: usize,
+}
+
+/// USD per million tokens: input, output, cache read, cache write (5 minutes).
+fn prices(model: &str) -> (f64, f64, f64, f64) {
+    if model.contains("haiku") {
+        (0.10, 0.50, 0.01, 0.125)
+    } else if model.contains("opus") {
+        (4.0, 20.0, 0.20, 5.0)
+    } else {
+        (2.0, 10.0, 0.10, 2.50)
+    }
+}
+
+pub fn cost(model: &str, u: &Usage) -> f64 {
+    let (i, o, r, w) = prices(model);
+    (u.input as f64 * i + u.output as f64 * o + u.cache_read as f64 * r + u.cache_write as f64 * w) / 1e6
+}
+
+const ROLE: &str = "You review pull requests. You get the PR title, the list of changed files and the diff. \
+You can read any file of the repository at the PR's head and search it, and you should: check how changed code \
+is called, what helpers it relies on, what the tests and CI configuration expect. Report only problems you have \
+checked. When you are done, call the `report` tool exactly once with your findings (an empty list is a fine \
+answer). Do not write the review as plain text.";
+
+fn tools() -> Value {
+    json!([
+        {
+            "name": "read_file",
+            "description": "Read lines of a file at the PR head. Lines are numbered. At most 400 lines per call.",
+            "input_schema": {"type": "object", "properties": {
+                "path": {"type": "string"},
+                "from": {"type": "integer", "description": "first line, 1-based"},
+                "to": {"type": "integer", "description": "last line, inclusive"}
+            }, "required": ["path", "from", "to"]}
+        },
+        {
+            "name": "search",
+            "description": "git grep -E at the PR head. Returns file:line:text, at most 80 hits.",
+            "input_schema": {"type": "object", "properties": {
+                "pattern": {"type": "string", "description": "extended regular expression"},
+                "path": {"type": "string", "description": "optional path or glob, e.g. src/ or '*.yml'"}
+            }, "required": ["pattern"]}
+        },
+        {
+            "name": "list_dir",
+            "description": "List a directory at the PR head ('' for the root).",
+            "input_schema": {"type": "object", "properties": {"dir": {"type": "string"}}, "required": ["dir"]}
+        },
+        {
+            "name": "report",
+            "description": "Finish the review. Call exactly once.",
+            "input_schema": {"type": "object", "properties": {
+                "summary": {"type": "string", "description": "one or two sentences"},
+                "findings": {"type": "array", "items": {"type": "object", "properties": {
+                    "file": {"type": "string"},
+                    "line": {"type": "integer"},
+                    "severity": {"type": "string", "enum": ["bug", "missed_case", "test", "nit", "pre_existing"]},
+                    "title": {"type": "string"},
+                    "body": {"type": "string", "description": "what is wrong and why"},
+                    "example": {"type": "string", "description": "one concrete input and what happens with it"}
+                }, "required": ["file", "severity", "title", "body"]}}
+            }, "required": ["summary", "findings"]}
+        }
+    ])
+}
+
+fn api_call(body: &Value) -> Result<Value> {
+    let key = std::env::var("ANTHROPIC_API_KEY").map_err(|_| anyhow!("ANTHROPIC_API_KEY is not set"))?;
+    let base = std::env::var("GOZCU_API_URL").unwrap_or_else(|_| "https://api.anthropic.com".into());
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).try_proxy_from_env(true).build();
+    let mut wait = 5;
+    for attempt in 0..5 {
+        let res = agent
+            .post(&format!("{}/v1/messages", base.trim_end_matches('/')))
+            .set("x-api-key", &key)
+            .set("anthropic-version", "2023-06-01")
+            .set("content-type", "application/json")
+            .send_json(body.clone());
+        match res {
+            Ok(r) => return Ok(r.into_json()?),
+            Err(ureq::Error::Status(code, r)) if (code == 429 || code >= 500) && attempt < 4 => {
+                let text = r.into_string().unwrap_or_default();
+                eprintln!("api {code}, retrying in {wait}s: {}", text.chars().take(200).collect::<String>());
+                std::thread::sleep(Duration::from_secs(wait));
+                wait *= 2;
+            }
+            Err(ureq::Error::Status(code, r)) => bail!("api {code}: {}", r.into_string().unwrap_or_default()),
+            Err(e) => bail!("api: {e}"),
+        }
+    }
+    unreachable!()
+}
+
+fn run_tool(repo: &Repo, name: &str, input: &Value) -> String {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
+    let n = |k: &str| input.get(k).and_then(Value::as_u64).unwrap_or(1) as usize;
+    match name {
+        "read_file" => repo.read_file(s("path"), n("from"), n("to")),
+        "search" => repo.search(s("pattern"), input.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())),
+        "list_dir" => repo.list_dir(s("dir")),
+        other => format!("unknown tool {other}"),
+    }
+}
+
+pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
+    let started = std::time::Instant::now();
+    let diff = repo.diff(base, opts.context_lines)?;
+    let files = repo.changed_files(base)?;
+    let mut system = vec![json!({"type": "text", "text": ROLE})];
+    if !opts.skills.is_empty() {
+        system.push(json!({"type": "text", "text": opts.skills, "cache_control": {"type": "ephemeral"}}));
+    }
+    let first = format!(
+        "PR title: {}\n\nChanged files:\n{}\n\nDiff:\n```diff\n{}\n```",
+        opts.title,
+        files.join("\n"),
+        diff
+    );
+    let mut messages = vec![json!({"role": "user", "content": [{"type": "text", "text": first, "cache_control": {"type": "ephemeral"}}]})];
+    let mut usage = Usage::default();
+    for turn in 0..opts.max_turns {
+        let last = turn + 1 == opts.max_turns;
+        let mut body = json!({
+            "model": opts.model,
+            "max_tokens": 8000,
+            "system": system,
+            "tools": tools(),
+            "messages": messages,
+        });
+        if last {
+            body["tool_choice"] = json!({"type": "tool", "name": "report"});
+        }
+        let res = api_call(&body)?;
+        usage.calls += 1;
+        let u = &res["usage"];
+        usage.input += u["input_tokens"].as_u64().unwrap_or(0);
+        usage.output += u["output_tokens"].as_u64().unwrap_or(0);
+        usage.cache_read += u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+        usage.cache_write += u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+        let content = res["content"].as_array().cloned().unwrap_or_default();
+        let mut results = Vec::new();
+        for block in &content {
+            if block["type"] != "tool_use" {
+                continue;
+            }
+            let name = block["name"].as_str().unwrap_or("");
+            if name == "report" {
+                let input = &block["input"];
+                let findings: Vec<Finding> = serde_json::from_value(input["findings"].clone()).unwrap_or_default();
+                let summary = input["summary"].as_str().unwrap_or("").to_string();
+                return Ok(Review {
+                    model: opts.model.clone(),
+                    findings,
+                    summary,
+                    cost_usd: cost(&opts.model, &usage),
+                    usage,
+                    seconds: started.elapsed().as_secs_f64(),
+                });
+            }
+            usage.tool_calls += 1;
+            let out = run_tool(repo, name, &block["input"]);
+            results.push(json!({"type": "tool_result", "tool_use_id": block["id"], "content": out}));
+        }
+        messages.push(json!({"role": "assistant", "content": content}));
+        if results.is_empty() {
+            messages.push(json!({"role": "user", "content": "Call the report tool now with your findings."}));
+        } else {
+            messages.push(json!({"role": "user", "content": results}));
+        }
+    }
+    bail!("no report after {} turns", opts.max_turns)
+}
+
+/// The review as Markdown, the way a PR comment would show it.
+pub fn markdown(r: &Review) -> String {
+    let mut out = format!("**gözcü** ({}) — {}\n\n", r.model, r.summary);
+    if r.findings.is_empty() {
+        out.push_str("No problems found.\n");
+    }
+    for f in &r.findings {
+        let at = match f.line {
+            Some(l) => format!("{}:{l}", f.file),
+            None => f.file.clone(),
+        };
+        out.push_str(&format!("- **{}** `{}` — {}\n  {}\n", f.severity, at, f.title, f.body));
+        if !f.example.is_empty() {
+            out.push_str(&format!("  Example: {}\n", f.example));
+        }
+    }
+    out.push_str(&format!(
+        "\n<sub>{} calls, {} tool calls, ${:.4}, {:.0}s</sub>\n",
+        r.usage.calls, r.usage.tool_calls, r.cost_usd, r.seconds
+    ));
+    out
+}

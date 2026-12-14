@@ -1,0 +1,18 @@
+[package]
+name = "gozcu"
+version = "0.1.0"
+edition = "2021"
+description = "A small pull-request reviewer: reads a git diff, asks Claude, reports findings."
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
