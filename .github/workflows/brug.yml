@@ -21,6 +21,6 @@ jobs:
       - uses: ./
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # Post as the brug-review app (its own name and picture).
+          # Post as the brug-bonks app (its own name and picture).
           app-id: 6220148
           app-private-key: ${{ secrets.BRUG_PRIVATE_KEY }}

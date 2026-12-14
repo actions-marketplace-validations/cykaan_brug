@@ -35,7 +35,7 @@ jobs:
       - uses: cykaan/brug@main
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # Optional: post as the brug-review app instead of github-actions.
+          # Optional: post as the brug-bonks app instead of github-actions.
           app-id: 6220148
           app-private-key: ${{ secrets.BRUG_PRIVATE_KEY }}
 ```
