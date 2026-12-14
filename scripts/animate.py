@@ -13,8 +13,8 @@ Run: python3 scripts/animate.py   (needs Pillow and DejaVu Sans Mono)
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
-COLS, ROWS = 82, 6
-GROUND = 4  # the caption sits under the ground line
+COLS, ROWS = 88, 8
+GROUND = 6  # the caption sits under the ground line
 FONT = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18)
 CW, CH = 11, 22
 PAD = 6
@@ -30,18 +30,19 @@ C = {
     "line": (139, 148, 158),
 }
 
-# Brug, three rows tall. The head's ".:." is his bald, spotty crown.
+# Brug, six rows tall. The ".:." on top is his bald, spotty crown.
+BODY = [" /| |\\ ", "/ |_| \\"]
 BRUG = {
-    "stand": [" .:. ", "(ò_ó)", "/| |\\"],
-    "walk": [" .:. ", "(ò_ó)", "<| |>"],
-    "swing": [" .:. ", "(ò ó)", "/| |\\"],
-    "happy": [" .:. ", "(^‿^)", "/| |\\"],
+    "stand": ["  .:.  ", " (ò_ó) "] + BODY + ["  / \\  ", " /   \\ "],
+    "walk": ["  .:.  ", " (ò_ó) "] + BODY + ["  |\\   ", "  | \\  "],
+    "swing": ["  .:.  ", " (ò ó) "] + BODY + ["  / \\  ", " /   \\ "],
+    "happy": ["  .:.  ", " (^‿^) "] + BODY + ["  / \\  ", " /   \\ "],
 }
-VILLAGER = [" _^_ ", "(o.o)", " /|\\ "]
-VILLAGER_HIT = ["     ", "(x_x)", " /|\\ "]
+VILLAGER = [" _^_ ", "(o.o)", " /|\\ ", "  |  ", " / \\ "]
+VILLAGER_HIT = ["     ", "(x_x)", " /|\\ ", "  |  ", " / \\ "]
 VILLAGER_DOWN = "_(x_x)_"
-V_START, V_STEP = 16, 14
-BRUG_GAP = 8  # Brug stands this many columns left of the villager he bonks
+V_START, V_STEP = 14, 16
+BRUG_GAP = 10  # Brug stands this many columns left of the villager he bonks
 
 
 class Frame:
@@ -70,19 +71,20 @@ class Frame:
 
 def brug(f, col, pose, club=None):
     for r, line in enumerate(BRUG[pose]):
-        f.put(1 + r, col, line, "brug")
-    f.put(1, col + 1, ".:.", "spot")
-    if club == "carry":
-        f.put(1, col + 5, "#", "club")
-        f.put(2, col + 5, "/", "club")
+        f.put(r, col, line, "brug")
+    f.put(0, col + 2, ".:.", "spot")
+    if club == "carry":  # on the shoulder, held in the right hand
+        f.put(1, col + 7, "#", "club")
+        f.put(2, col + 7, "/", "club")
     elif club == "raise":
-        f.put(0, col + 5, "##", "club")
-        f.put(1, col + 5, "/", "club")
-    elif club == "hit":
-        f.put(2, col + 5, "==#", "club")
+        f.put(0, col + 8, "##", "club")
+        f.put(1, col + 7, "/", "club")
+        f.put(2, col + 7, "/", "club")
+    elif club == "hit":  # swung out level with a villager's head
+        f.put(2, col + 7, "==#", "club")
     elif club == "pouch":
-        f.put(1, col + 6, "^", "gold")
-        f.put(2, col + 5, "(●)", "gold")
+        f.put(2, col + 7, "^", "gold")
+        f.put(3, col + 6, "(●)", "gold")
 
 
 def scene(n, bonked, coins, caption):
@@ -93,12 +95,12 @@ def scene(n, bonked, coins, caption):
     for k in range(n):
         v = V_START + k * V_STEP
         if k < bonked:
-            f.put(3, v - 1, VILLAGER_DOWN, "vill")
+            f.put(GROUND - 1, v - 1, VILLAGER_DOWN, "vill")
         else:
             for r, line in enumerate(VILLAGER):
-                f.put(1 + r, v, line, "vill")
+                f.put(GROUND - len(VILLAGER) + r, v, line, "vill")
     for c in coins:
-        f.put(3, c, "o", "gold")
+        f.put(GROUND - 1, c, "o", "gold")
     return f
 
 
@@ -108,7 +110,7 @@ def frames_for(n):
         caption = "brug: nothing to bonk today"
         for pose, ms in (("stand", 1200), ("happy", 900)):
             f = scene(0, 0, [], caption)
-            brug(f, 2, pose, "carry")
+            brug(f, 3, pose, "carry")
             out.append((f, ms))
         return out
     caption = f"brug: {n} problem{'s' if n != 1 else ''}, {n} bonk{'s' if n != 1 else ''}"
@@ -129,22 +131,25 @@ def frames_for(n):
         brug(f, col, "stand", "raise")
         out.append((f, 260))
         # Bonk: the hat flies off.
-        f = scene(n, k + 1, coins, caption)
-        f.put(3, v - 1, "       ", "vill")
-        f.cells[3] = [(" ", None) if v - 1 <= i < v + 6 else cell for i, cell in enumerate(f.cells[3])]
+        top = GROUND - len(VILLAGER)
+        f = scene(n, k, coins, caption)
+        for r in range(len(VILLAGER)):
+            f.put(top + r, v, "     ", "vill")
+            f.cells[top + r] = [(" ", None) if v <= i < v + 5 else cell for i, cell in enumerate(f.cells[top + r])]
         for r, line in enumerate(VILLAGER_HIT):
-            f.put(1 + r, v, line, "vill")
-        f.put(0, v + 4, "_^_", "vill")
+            f.put(top + r, v, line, "vill")
+        f.put(0, v + 5, "_^_", "vill")
         brug(f, col, "swing", "hit")
-        f.put(0, v - 1, "BONK!", "bonk")
+        f.put(0, v - 3, "BONK!", "bonk")
         out.append((f, 320))
-        # He faints; a coin pops up and drops beside him.
-        for coin_row, coin_col in ((0, v + 2), (1, v + 1), (2, v - 1), (3, v - 2)):
+        # He faints; a coin pops out of his head and drops beside him.
+        path = ((top, v + 2), (top + 1, v + 1), (GROUND - 2, v - 1), (GROUND - 1, v - 2))
+        for coin_row, coin_col in path:
             f = scene(n, k + 1, coins, caption)
             brug(f, col, "stand", "carry")
             f.put(coin_row, coin_col, "o", "gold")
-            if coin_row < 3:
-                f.put(2, v + 1, "* *", "gold")
+            if coin_row < GROUND - 1:
+                f.put(GROUND - 2, v + 1, "* *", "gold")
             out.append((f, 110))
         coins.append(v - 2)
     # The coins roll back to Brug and become a pouch.
