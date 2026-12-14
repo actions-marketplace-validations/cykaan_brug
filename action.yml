@@ -17,11 +17,15 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Fingerprint brug's source
+      id: src
+      shell: bash
+      run: echo "hash=$(cd "$GITHUB_ACTION_PATH" && cat Cargo.lock src/*.rs assets/*.txt | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
     - name: Cache the brug build
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/brug-target
-        key: brug-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', github.action_path), format('{0}/src/**', github.action_path), format('{0}/assets/*.txt', github.action_path)) }}
+        key: brug-${{ runner.os }}-${{ steps.src.outputs.hash }}
     - name: Build brug
       shell: bash
       run: cargo build --release --locked --quiet --manifest-path "$GITHUB_ACTION_PATH/Cargo.toml" --target-dir "$RUNNER_TEMP/brug-target"
