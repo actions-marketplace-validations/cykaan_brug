@@ -38,7 +38,6 @@ BASE = {
     "club": (150, 95, 45),
     "gold": (236, 180, 20),
     "dark": (60, 40, 35),
-    "spot": (190, 50, 50),
     "white": (215, 215, 215),
     "iris": (60, 110, 200),
 }
@@ -136,15 +135,6 @@ class Canvas:
         col, row = int(x // CELL_W), int(y // CELL_H)
         self.cells[(col, row)] = (char, colour if isinstance(colour, tuple) else shade_colour(colour, LEVELS - 1))
 
-    def redden(self, x, y):
-        """A spot: the skin character stays where it is, only turned red."""
-        col, row = int(x // CELL_W), int(y // CELL_H)
-        key = (col, row)
-        # Never on the outline: every neighbour must be part of the figure too.
-        around = [(col + dc, row + dr) for dc in (-1, 0, 1) for dr in (-1, 0, 1) if dc or dr]
-        if key in self.cells and all(n in self.cells for n in around):
-            self.cells[key] = (self.cells[key][0], BASE["spot"])
-
     def text(self, x, y, text, colour, font=TEXT_FONT):
         self.texts.append((x, y, text, FLAT[colour], font))
 
@@ -191,11 +181,6 @@ def brug(c, x, pose="stand", club="carry", step=0):
     c.part(("ellipse", -24, -178, 5, 8), "skin", x, g)
     c.part(("ellipse", 24, -178, 5, 8), "skin", x, g)
     c.part(("ellipse", 0, -180, 24, 30), "skin", x, g)
-    # Spots as on his face: a cluster on the forehead and some on both cheeks.
-    spots = ((-7, -199), (2, -203), (-2, -194), (7, -198),
-             (-13, -168), (-9, -172), (13, -168), (9, -172))
-    for sx, sy in spots:
-        c.redden(x + sx, g + sy)
     if pose == "happy":
         c.mark(x - 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
         c.mark(x + 10, g - 181, "^", shade_colour("iris", LEVELS - 1))
