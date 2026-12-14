@@ -251,11 +251,11 @@ def villager(c, x, state="stand", fear=0.0):
             c.mark(x - 6, g - 120, "●", "dark")
             c.mark(x + 6, g - 120, "●", "dark")
         else:
-            # The eyes stretch out towards Brug, who comes from the left, and draw apart, one up
-            # and one down; the pupils stay fixed on him.
-            rx, ry = 6 + 14 * fear, 9 + 4 * fear
-            for ex, dy in ((-6, -1), (6, 1)):
-                cx, cy = ex - 16 * fear, -121 + dy * (6 + 10 * fear)
+            # Side by side at eye level: the eyes swell and stretch out towards Brug, who comes
+            # from the left; the near eye reaches furthest. The pupils stay fixed on him.
+            ry = 8 + 4 * fear
+            for cx, rx in ((-6 - 18 * fear, 6 + 12 * fear), (8 - 2 * fear, 6 + 3 * fear)):
+                cy = -125
                 px = cx - rx * 0.55
                 c.eye(("ellipse", cx, cy, rx, ry), ("ellipse", px, cy, 1.5 + 2.5 * fear, 1.5 + 2.5 * fear), x, g)
             if fear >= 1:
