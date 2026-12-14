@@ -8,8 +8,8 @@ Every figure is character art: its shapes are sampled on a fine grid of small ch
 and each cell gets a character and a colour from how light that spot is, lit from the top left
 and darker towards the bottom and the edges, like shaded ASCII art.
 
-Writes assets/brug-<n>.gif (transparent background, for light and dark pages) and a plain-text
-last frame, assets/brug-<n>.txt, for n = 0..5.
+Writes assets/brug-<n>-light.gif and assets/brug-<n>-dark.gif (on the page colour of each GitHub
+theme) and a plain-text last frame, assets/brug-<n>.txt, for n = 0..5.
 
 Run: python3 scripts/animate.py   (needs Pillow and DejaVu Sans Mono)
 """
@@ -131,7 +131,7 @@ class Canvas:
                 v = (y - y0) / h                      # 0 at the top, 1 at the bottom
                 e = ((x - cx) / w) ** 2               # 0 in the middle, 1 at the edges
                 left = max(0.0, (cx - x) / w) * 0.15  # light comes from the top left
-                grain = ((col * 7 + row * 13) % 5) / 5 * 0.12
+                grain = 0.0
                 s = 0.10 + 0.55 * v + 0.35 * e - left + grain
                 level = max(0, min(LEVELS - 1, int(s * LEVELS)))
                 self.cells[(col, row)] = (RAMP[level], shade_colour(colour, level))
@@ -168,8 +168,8 @@ class Canvas:
     def text(self, x, y, text, colour, font=TEXT_FONT):
         self.texts.append((x, y, text, FLAT[colour], font))
 
-    def image(self):
-        img = Image.new("RGB", (WIDTH, HEIGHT), KEY)
+    def image(self, bg=KEY):
+        img = Image.new("RGB", (WIDTH, HEIGHT), bg)
         d = ImageDraw.Draw(img)
         d.fontmode = "1"
         for (col, row), (ch, colour) in self.cells.items():
@@ -340,11 +340,11 @@ def frames_for(n):
         target = vx - HIT_GAP
         step = 0
         while x < target:
-            x = min(x + 14, target)
+            x = min(x + 24, target)
             fear = max(0.0, 1 - (target - x) / 120) * 0.8
             c = scene(n, k, coins, caption, fear=fear)
             brug(c, x, step=step + 1 if x < target else 0)
-            out.append((c, 80))
+            out.append((c, 130))
             step += 1
         c = scene(n, k, coins, caption, fear=1.0)
         brug(c, x, club="raise")
@@ -368,10 +368,10 @@ def frames_for(n):
         coins.append(vx + 44)
     # The coins roll back to Brug and become a pouch.
     while coins:
-        coins = [cx - 40 for cx in coins if cx - 40 > x + 50]
+        coins = [cx - 70 for cx in coins if cx - 70 > x + 50]
         c = scene(n, n, coins, caption)
         brug(c, x)
-        out.append((c, 70))
+        out.append((c, 100))
     c = scene(n, n, [], caption + f"   +{n} gold")
     brug(c, x, pose="happy", club="pouch")
     out.append((c, 2600))
@@ -385,16 +385,27 @@ def text_frame(n):
             "  (^‿^)(●)   " + "  _(x_x)_" * n + "\n")
 
 
-def save_gif(frames, path):
-    # A fixed palette of the exact colours drawn. Unused entries repeat the background colour,
-    # and whichever index the background lands on is marked transparent.
-    flat = [v for rgb in PALETTE for v in rgb] + list(KEY) * (256 - len(PALETTE))
+THEMES = {"light": (255, 255, 255), "dark": (13, 17, 23)}  # GitHub's page colours
+
+
+def save_gif(frames, path, theme):
+    """Write the GIF on the page colour of a GitHub theme. Being opaque, each frame can keep
+    the last one on screen and send only the pixels that changed, which keeps the file small."""
+    bg = THEMES[theme]
+    colours = [bg] + PALETTE[1:]
+    flat = [v for rgb in colours for v in rgb] + list(bg) * (256 - len(colours))
     pal = Image.new("P", (1, 1))
     pal.putpalette(flat)
-    images = [c.image().quantize(palette=pal, dither=Image.Dither.NONE) for c, _ in frames]
-    clear = images[0].getpixel((0, 0))
-    images[0].save(path, save_all=True, append_images=images[1:], duration=[ms for _, ms in frames],
-                   loop=0, transparency=clear, disposal=2, optimize=False)
+    images, durations = [], []
+    for c, ms in frames:
+        img = c.image(bg).quantize(palette=pal, dither=Image.Dither.NONE)
+        if images and img.tobytes() == images[-1].tobytes():
+            durations[-1] += ms  # the same picture again: just show the last one longer
+            continue
+        images.append(img)
+        durations.append(ms)
+    images[0].save(path, save_all=True, append_images=images[1:], duration=durations,
+                   loop=0, disposal=1, optimize=True)
 
 
 def main():
@@ -402,7 +413,8 @@ def main():
     assets.mkdir(exist_ok=True)
     for n in range(6):
         frames = frames_for(n)
-        save_gif(frames, assets / f"brug-{n}.gif")
+        for theme in THEMES:
+            save_gif(frames, assets / f"brug-{n}-{theme}.gif", theme)
         (assets / f"brug-{n}.txt").write_text(text_frame(n))
         print(n, len(frames), "frames")
 
