@@ -139,6 +139,23 @@ class Canvas:
                 if inside(shape, col * CELL_W + CELL_W / 2 - ox, row * CELL_H + CELL_H / 2 - oy):
                     self.cells[(col, row)] = (char, colour)
 
+    def eye(self, shape, pupil, ox, oy):
+        """A cartoon eye: white inside, a ring of black dots around it, a black pupil."""
+        x0, y0, x1, y1 = bbox(shape)
+        hits = set()
+        for row in range(max(0, int((y0 + oy) // CELL_H)), min(self.rows, int((y1 + oy) // CELL_H) + 1)):
+            for col in range(max(0, int((x0 + ox) // CELL_W)), min(self.cols, int((x1 + ox) // CELL_W) + 1)):
+                if inside(shape, col * CELL_W + CELL_W / 2 - ox, row * CELL_H + CELL_H / 2 - oy):
+                    hits.add((col, row))
+        black = shade_colour("dark", LEVELS - 1)
+        for col, row in hits:
+            edge = any((col + dc, row + dr) not in hits for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+            self.cells[(col, row)] = ("•", black) if edge else ("●", BASE["white"])
+        self.blob(pupil, "●", black, ox, oy)
+        px = (bbox(pupil)[0] + bbox(pupil)[2]) / 2 + ox
+        py = (bbox(pupil)[1] + bbox(pupil)[3]) / 2 + oy
+        self.cells[(int(px // CELL_W), int(py // CELL_H))] = ("●", black)
+
     def mark(self, x, y, char, colour):
         col, row = int(x // CELL_W), int(y // CELL_H)
         self.cells[(col, row)] = (char, colour if isinstance(colour, tuple) else shade_colour(colour, LEVELS - 1))
@@ -234,14 +251,13 @@ def villager(c, x, state="stand", fear=0.0):
             c.mark(x - 6, g - 120, "●", "dark")
             c.mark(x + 6, g - 120, "●", "dark")
         else:
-            # The eyes stretch out towards Brug, who comes from the left, pupils fixed on him.
-            rx, ry = 2.5 + 13 * fear, 3.5 + 4 * fear
+            # The eyes stretch out towards Brug, who comes from the left, and draw apart, one up
+            # and one down; the pupils stay fixed on him.
+            rx, ry = 6 + 14 * fear, 9 + 4 * fear
             for ex, dy in ((-6, -1), (6, 1)):
-                cx, cy = ex - 15 * fear, -121 + dy * 6 * fear
-                c.blob(("ellipse", cx, cy, rx, ry), "●", BASE["white"], x, g)
-                px = cx - rx * 0.65
-                c.blob(("ellipse", px, cy, 1 + 1.5 * fear, 1.5 + 2 * fear), "●", shade_colour("dark", LEVELS - 1), x, g)
-                c.mark(x + px, g + cy, "●", "dark")
+                cx, cy = ex - 16 * fear, -121 + dy * (6 + 10 * fear)
+                px = cx - rx * 0.55
+                c.eye(("ellipse", cx, cy, rx, ry), ("ellipse", px, cy, 1.5 + 2.5 * fear, 1.5 + 2.5 * fear), x, g)
             if fear >= 1:
                 c.text(x - 4, g - 178, "!", "bonk", BIG_FONT)
     else:  # collapsed: squashed into a heap, eyes crossed
@@ -336,12 +352,15 @@ def text_frame(n):
 
 
 def save_gif(frames, path):
-    flat = [v for rgb in PALETTE for v in rgb] + [0] * (768 - 3 * len(PALETTE))
+    # A fixed palette of the exact colours drawn. Unused entries repeat the background colour,
+    # and whichever index the background lands on is marked transparent.
+    flat = [v for rgb in PALETTE for v in rgb] + list(KEY) * (256 - len(PALETTE))
     pal = Image.new("P", (1, 1))
     pal.putpalette(flat)
     images = [c.image().quantize(palette=pal, dither=Image.Dither.NONE) for c, _ in frames]
+    clear = images[0].getpixel((0, 0))
     images[0].save(path, save_all=True, append_images=images[1:], duration=[ms for _, ms in frames],
-                   loop=0, transparency=0, disposal=2, optimize=False)
+                   loop=0, transparency=clear, disposal=2, optimize=False)
 
 
 def main():
