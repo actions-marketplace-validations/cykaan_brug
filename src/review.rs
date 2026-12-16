@@ -348,6 +348,7 @@ fn read_report(input: &Value) -> std::result::Result<(String, Vec<Finding>), Str
                 .and_then(parse),
             _ => Err("findings written into the summary, but no list there".to_string()),
         };
+        let mut note = "";
         match leaked {
             // both lists: keep every finding once
             Ok(more) => {
@@ -357,15 +358,19 @@ fn read_report(input: &Value) -> std::result::Result<(String, Vec<Finding>), Str
                     }
                 }
             }
-            // a broken leak only matters when it is all there is
+            // a broken leak only fails the report when it is all there is; beside readable
+            // findings it is dropped, and the summary says so
             Err(e) if findings.is_empty() => return Err(e),
-            Err(_) => {}
+            Err(_) => {
+                note = " (Part of the reviewer's findings could not be read and is left out.)"
+            }
         }
         summary = summary[..at]
             .trim_end()
             .trim_end_matches("</summary>")
             .trim_end()
-            .to_string();
+            .to_string()
+            + note;
     }
     Ok((summary, findings))
 }
@@ -485,7 +490,8 @@ mod tests {
         assert_eq!(titles, ["t1", "t2"]);
         let broken = json!({"summary": "x</summary><parameter name=\"findings\">[{\"file\": ]", "findings": [one]});
         let (summary, f) = read_report(&broken).unwrap();
-        assert_eq!((summary.as_str(), f.len()), ("x", 1));
+        assert!(summary.starts_with("x (Part of the reviewer's findings could not be read"));
+        assert_eq!(f.len(), 1);
     }
 
     #[test]
