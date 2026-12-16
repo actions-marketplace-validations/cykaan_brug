@@ -342,16 +342,24 @@ fn read_report(input: &Value) -> std::result::Result<(String, Vec<Finding>), Str
     const LEAK: &str = "<parameter name=\"findings\">";
     if let Some(at) = summary.find(LEAK) {
         let rest = &summary[at + LEAK.len()..];
-        let (open, close) = (rest.find('['), rest.rfind(']'));
-        let leaked = match (open, close) {
-            (Some(a), Some(b)) if b > a => parse(
-                serde_json::from_str(&rest[a..=b])
-                    .map_err(|e| format!("findings written into the summary: {e}"))?,
-            )?,
-            _ => return Err("findings written into the summary, but no list there".into()),
+        let leaked = match (rest.find('['), rest.rfind(']')) {
+            (Some(a), Some(b)) if b > a => serde_json::from_str::<Value>(&rest[a..=b])
+                .map_err(|e| format!("findings written into the summary: {e}"))
+                .and_then(parse),
+            _ => Err("findings written into the summary, but no list there".to_string()),
         };
-        if findings.is_empty() {
-            findings = leaked;
+        match leaked {
+            // both lists: keep every finding once
+            Ok(more) => {
+                for f in more {
+                    if !findings.contains(&f) {
+                        findings.push(f);
+                    }
+                }
+            }
+            // a broken leak only matters when it is all there is
+            Err(e) if findings.is_empty() => return Err(e),
+            Err(_) => {}
         }
         summary = summary[..at]
             .trim_end()
@@ -462,6 +470,22 @@ mod tests {
         assert_eq!(summary, "Adds a hotel style. One ordering change matters.");
         assert_eq!(f.len(), 2);
         assert_eq!((f[0].line, f[1].severity.as_str()), (Some(1166), "nit"));
+    }
+
+    #[test]
+    fn both_lists_are_merged_and_a_broken_leak_beside_good_findings_is_ignored() {
+        let one = json!({"file": "a.rs", "severity": "bug", "title": "t1", "body": "b1"});
+        let input = json!({
+            "summary": "Short.</summary>\n<parameter name=\"findings\">[{\"file\":\"a.rs\",\"severity\":\"bug\",\"title\":\"t1\",\"body\":\"b1\"},{\"file\":\"a.rs\",\"severity\":\"nit\",\"title\":\"t2\",\"body\":\"b2\"}]",
+            "findings": [one.clone()]
+        });
+        let (summary, f) = read_report(&input).unwrap();
+        assert_eq!(summary, "Short.");
+        let titles: Vec<&str> = f.iter().map(|x| x.title.as_str()).collect();
+        assert_eq!(titles, ["t1", "t2"]);
+        let broken = json!({"summary": "x</summary><parameter name=\"findings\">[{\"file\": ]", "findings": [one]});
+        let (summary, f) = read_report(&broken).unwrap();
+        assert_eq!((summary.as_str(), f.len()), ("x", 1));
     }
 
     #[test]
