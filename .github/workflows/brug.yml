@@ -1,7 +1,9 @@
 name: brug
 
-# brug reviews every pull request in this repository.
+# brug reviews every push to main and every pull request in this repository.
 on:
+  push:
+    branches: [main, "try/**"]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
@@ -12,7 +14,9 @@ permissions:
 jobs:
   review:
     # Secrets are not given to pull requests from forks, so review only branches of this repository.
-    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

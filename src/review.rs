@@ -37,6 +37,9 @@ pub struct Review {
     pub usage: Usage,
     pub cost_usd: f64,
     pub seconds: f64,
+    /// The diff was too long, and only its first part was reviewed.
+    #[serde(default)]
+    pub cut: bool,
 }
 
 pub struct Options {
@@ -153,6 +156,21 @@ fn hunk(line: &str) -> Option<((u64, u64), (u64, u64))> {
     Some((range('-')?, range('+')?))
 }
 
+/// The longest diff sent to the model, in bytes (about 100,000 tokens).
+const MAX_DIFF: usize = 300_000;
+
+/// The whole lines of `text` that fit in `max` bytes, and whether anything was left out.
+fn cut(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let end = text.as_bytes()[..max]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    (&text[..end], true)
+}
+
 fn api_call(body: &Value) -> Result<Value> {
     let key =
         std::env::var("ANTHROPIC_API_KEY").map_err(|_| anyhow!("ANTHROPIC_API_KEY is not set"))?;
@@ -210,6 +228,8 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
     let started = std::time::Instant::now();
     let diff = repo.diff(base, opts.context_lines)?;
     let files = repo.changed_files(base)?;
+    let diff = numbered(&diff);
+    let (diff, is_cut) = cut(&diff, MAX_DIFF);
     let mut system = vec![json!({"type": "text", "text": ROLE})];
     if !opts.skills.is_empty() {
         system.push(
@@ -218,10 +238,15 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
     }
     let first = format!(
         "PR title: {}\n\nChanged files:\n{}\n\nDiff (the number before a line is its line number in the new file; \
-         removed lines have none):\n```diff\n{}\n```",
+         removed lines have none):\n```diff\n{}\n```{}",
         opts.title,
         files.join("\n"),
-        numbered(&diff)
+        diff,
+        if is_cut {
+            "\n\nThe diff was too long: only its first part is shown. Report only what you can see or read."
+        } else {
+            ""
+        }
     );
     let mut messages = vec![
         json!({"role": "user", "content": [{"type": "text", "text": first, "cache_control": {"type": "ephemeral"}}]}),
@@ -265,6 +290,7 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
                     cost_usd: cost(&opts.model, &usage),
                     usage,
                     seconds: started.elapsed().as_secs_f64(),
+                    cut: is_cut,
                 });
             }
             usage.tool_calls += 1;
@@ -307,12 +333,13 @@ pub fn finding_markdown(f: &Finding) -> String {
 
 /// The review as Markdown, the way a PR comment would show it.
 pub fn markdown(r: &Review) -> String {
-    markdown_with(r, &[])
+    markdown_with(r, &[], None)
 }
 
 /// The review's main comment. Findings whose index is in `on_diff` are posted on their lines,
-/// so here they are only counted.
-pub fn markdown_with(r: &Review, on_diff: &[usize]) -> String {
+/// so here they are only counted. With `files_at` (the address of the repository's files at the
+/// head) each other finding links to its line.
+pub fn markdown_with(r: &Review, on_diff: &[usize], files_at: Option<&str>) -> String {
     let problems = r
         .findings
         .iter()
@@ -323,6 +350,9 @@ pub fn markdown_with(r: &Review, on_diff: &[usize]) -> String {
         "<img src=\"{ART_URL}/brug-{n}.gif\" alt=\"Brug bonks {problems} villager(s)\" width=\"720\">\n\n"
     );
     out.push_str(&format!("**brug** — {}\n\n", r.summary));
+    if r.cut {
+        out.push_str("This change is very large: only its first part was reviewed.\n\n");
+    }
     if r.findings.is_empty() {
         out.push_str("No problems found.\n");
     }
@@ -337,12 +367,16 @@ pub fn markdown_with(r: &Review, on_diff: &[usize]) -> String {
         if on_diff.contains(&i) {
             continue;
         }
-        let at = match f.line {
-            Some(l) => format!("{}:{l}", f.file),
-            None => f.file.clone(),
+        let mut at = match f.line {
+            Some(l) => format!("`{}:{l}`", f.file),
+            None => format!("`{}`", f.file),
         };
+        if let Some(root) = files_at {
+            let line = f.line.map(|l| format!("#L{l}")).unwrap_or_default();
+            at = format!("[{at}]({root}/{}{line})", f.file.replace(' ', "%20"));
+        }
         out.push_str(&format!(
-            "- **{}** `{}` — {}\n  {}\n",
+            "- **{}** {} — {}\n  {}\n",
             f.severity, at, f.title, f.body
         ));
         if !f.example.is_empty() {
@@ -362,7 +396,14 @@ pub fn markdown_with(r: &Review, on_diff: &[usize]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::numbered;
+    use super::{cut, numbered};
+
+    #[test]
+    fn a_long_diff_is_cut_after_a_whole_line() {
+        assert_eq!(cut("ab\ncd\n", 6), ("ab\ncd\n", false));
+        assert_eq!(cut("ab\nçd\n", 4), ("ab\n", true)); // the limit falls inside "ç"
+        assert_eq!(cut("abcdef", 3), ("", true));
+    }
 
     #[test]
     fn diff_lines_carry_their_number_in_the_new_file() {

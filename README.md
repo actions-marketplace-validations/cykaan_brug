@@ -1,8 +1,8 @@
 # brug
 
-A small pull-request reviewer. It reads the diff of a pull request, gives it to Claude together
+A small reviewer for pull requests and pushes. It reads the diff, gives it to Claude together
 with a few review *skills* (Markdown files in `skills/`), lets Claude read and search the
-repository at the PR's head, and prints the problems it found.
+repository at that revision, and prints the problems it found.
 
 ```sh
 ANTHROPIC_API_KEY=... brug review --repo path/to/repo --base origin/main --head my-branch --title "fix: ..."
@@ -42,6 +42,31 @@ jobs:
 
 brug posts one review per push: findings on changed lines become comments on those lines, the
 rest go in the review's body, under Brug's animation (one bonked villager per problem).
+
+## Review every push
+
+For a project whose changes go straight to the main branch, let the same workflow run on pushes too:
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+```
+
+and let the job's condition through for them:
+
+```yaml
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+```
+
+brug then reviews all the commits of a push together and comments on the last one. When it finds
+nothing it posts nothing. The brug-bonks app can post these with its read access to the contents;
+without the app the workflow needs `contents: write`.
+
+Lock files and minified files are left out of the diff, and a diff over 300 KB is cut (the comment
+says so).
 
 To review a pull request by hand: `GITHUB_TOKEN=... ANTHROPIC_API_KEY=... brug pr --repo-name owner/name --number 12`
 (add `--dry-run` to print the review instead of posting it).

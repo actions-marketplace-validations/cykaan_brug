@@ -1,5 +1,5 @@
 name: brug
-description: Review a pull request with Claude. Brug bonks one villager per problem he finds.
+description: Review a pull request or a push with Claude. Brug bonks one villager per problem he finds.
 author: cykaan
 branding:
   icon: eye
@@ -42,10 +42,10 @@ runs:
       with:
         app-id: ${{ inputs.app-id }}
         private-key: ${{ inputs.app-private-key }}
-    - name: Review the pull request
+    - name: Review the change
       shell: bash
       env:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         GITHUB_TOKEN: ${{ steps.app.outputs.token || inputs.github-token }}
       run: |
-        "$RUNNER_TEMP/brug-target/release/brug" pr --repo . --model "${{ inputs.model }}" --skills "$GITHUB_ACTION_PATH/skills"
+        "$RUNNER_TEMP/brug-target/release/brug" "${{ github.event_name == 'push' && 'push' || 'pr' }}" --repo . --model "${{ inputs.model }}" --skills "$GITHUB_ACTION_PATH/skills"

@@ -11,6 +11,19 @@ pub struct Repo {
 
 const MAX_LINES: usize = 400;
 const MAX_HITS: usize = 80;
+/// Files nobody writes by hand: they fill the diff and hold nothing to review.
+const GENERATED: [&str; 10] = [
+    "Cargo.lock",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "uv.lock",
+    "*.min.js",
+    "*.min.css",
+    "*.js.map",
+];
 
 impl Repo {
     pub fn new(dir: &Path, head: &str) -> Result<Repo> {
@@ -42,7 +55,23 @@ impl Repo {
     /// The change from `base` to the head, with `context` lines around each hunk.
     pub fn diff(&self, base: &str, context: usize) -> Result<String> {
         let range = format!("{base}...{}", self.head);
-        self.git(&["diff", "--no-color", &format!("-U{context}"), &range])
+        let unified = format!("-U{context}");
+        let skip: Vec<String> = GENERATED
+            .iter()
+            .map(|g| format!(":(exclude,glob,top)**/{g}"))
+            .collect();
+        let mut args = vec!["diff", "--no-color", &unified, &range, "--", ":(top)"];
+        args.extend(skip.iter().map(String::as_str));
+        self.git(&args)
+    }
+
+    /// What a push to a branch is compared with: the commit the branch was at before, or the
+    /// head's parent when there is none (a new branch) or it is gone (a forced push).
+    /// `None` for a repository's very first commit.
+    pub fn push_base(&self, before: &str) -> Option<String> {
+        [before.to_string(), format!("{}^", self.head)]
+            .into_iter()
+            .find(|c| !c.is_empty() && self.git(&["merge-base", c, &self.head]).is_ok())
     }
 
     pub fn changed_files(&self, base: &str) -> Result<Vec<String>> {

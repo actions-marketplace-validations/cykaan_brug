@@ -15,12 +15,66 @@ pub struct Pr {
     pub head: String,
 }
 
-/// The pull request this GitHub Actions run is for, from the event file.
-pub fn from_event() -> Result<Pr> {
+/// New commits on a branch.
+pub struct Push {
+    pub owner_repo: String,
+    pub title: String,
+    pub before: String,
+    pub head: String,
+}
+
+fn event() -> Result<Value> {
     let path = std::env::var("GITHUB_EVENT_PATH").context(
         "GITHUB_EVENT_PATH is not set: run inside GitHub Actions, or pass --repo-name and --number",
     )?;
-    let event: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+}
+
+/// The push this GitHub Actions run is for. `None` when the push deleted the branch.
+pub fn push_from_event() -> Result<Option<Push>> {
+    push(&event()?)
+}
+
+fn push(event: &Value) -> Result<Option<Push>> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let head = text(&event["after"]);
+    if head.is_empty() {
+        bail!("this event is not a push");
+    }
+    if head.bytes().all(|b| b == b'0') {
+        return Ok(None);
+    }
+    // The commits' first lines stand in for a pull request's title.
+    let subjects: Vec<&str> = event["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["message"].as_str()?.lines().next())
+        .take(10)
+        .collect();
+    Ok(Some(Push {
+        owner_repo: text(&event["repository"]["full_name"]),
+        title: subjects.join("; "),
+        before: text(&event["before"]),
+        head,
+    }))
+}
+
+/// Post the review as one comment on the push's last commit.
+pub fn post_on_commit(p: &Push, r: &Review) -> Result<()> {
+    let server = std::env::var("GITHUB_SERVER_URL").unwrap_or_else(|_| "https://github.com".into());
+    let files_at = format!("{server}/{}/blob/{}", p.owner_repo, p.head);
+    api(
+        "POST",
+        &format!("/repos/{}/commits/{}/comments", p.owner_repo, p.head),
+        Some(json!({ "body": review::markdown_with(r, &[], Some(&files_at)) })),
+    )?;
+    Ok(())
+}
+
+/// The pull request this GitHub Actions run is for, from the event file.
+pub fn from_event() -> Result<Pr> {
+    let event = event()?;
     let pr = &event["pull_request"];
     if pr.is_null() {
         bail!("this event is not a pull request");
@@ -124,7 +178,7 @@ pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
         }
     }
     let path = format!("/repos/{}/pulls/{}/reviews", pr.owner_repo, pr.number);
-    let body = review::markdown_with(r, &inline_idx);
+    let body = review::markdown_with(r, &inline_idx, None);
     let first = api(
         "POST",
         &path,
@@ -148,7 +202,23 @@ pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::commentable;
+    use super::{commentable, push};
+    use serde_json::json;
+
+    #[test]
+    fn a_push_is_read_from_its_event() {
+        let mut e = json!({"before": "aa", "after": "bb", "repository": {"full_name": "o/r"},
+            "commits": [{"message": "One\n\nmore"}, {"message": "Two"}]});
+        let p = push(&e).unwrap().unwrap();
+        assert_eq!(
+            (p.owner_repo.as_str(), p.title.as_str()),
+            ("o/r", "One; Two")
+        );
+        assert_eq!((p.before.as_str(), p.head.as_str()), ("aa", "bb"));
+        e["after"] = json!("0000");
+        assert!(push(&e).unwrap().is_none());
+        assert!(push(&json!({"pull_request": {}})).is_err());
+    }
 
     #[test]
     fn lines_that_take_comments_follow_the_hunks() {

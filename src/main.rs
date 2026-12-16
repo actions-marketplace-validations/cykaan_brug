@@ -67,6 +67,18 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Review the commits of a push and, if there are problems, comment on its last commit. Only
+    /// inside GitHub Actions, on a `push` event. Needs GITHUB_TOKEN.
+    Push {
+        /// The checked-out repository, with its history.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Print the review instead of posting it.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Run every case of a benchmark file and write the reviews and a score.
     Bench {
         #[arg(long, default_value = "bench/cases.json")]
@@ -168,6 +180,39 @@ fn main() -> Result<()> {
                 print!("{}", review::markdown(&r));
             } else {
                 github::post(&pr, &r, &git.diff(&pr.base, 3)?)?; // GitHub shows three lines around each change
+                eprintln!(
+                    "posted: {} finding(s), ${:.4}",
+                    r.findings.len(),
+                    r.cost_usd
+                );
+            }
+        }
+        Cmd::Push {
+            repo,
+            dry_run,
+            common,
+        } => {
+            let Some(push) = github::push_from_event()? else {
+                eprintln!("the branch was deleted: nothing to review");
+                return Ok(());
+            };
+            let git = git::Repo::new(&repo, &push.head)?;
+            let Some(base) = git.push_base(&push.before) else {
+                eprintln!("the first commit of the repository: nothing to compare it with");
+                return Ok(());
+            };
+            if git.diff(&base, 0)?.is_empty() {
+                eprintln!("no change to review");
+                return Ok(());
+            }
+            let r = review::review(&git, &base, &options(&common, &push.title)?)?;
+            if dry_run {
+                print!("{}", review::markdown(&r));
+            } else if r.findings.is_empty() {
+                // Every comment sends an email, so a clean push stays quiet.
+                eprintln!("no problems found, ${:.4}: no comment", r.cost_usd);
+            } else {
+                github::post_on_commit(&push, &r)?;
                 eprintln!(
                     "posted: {} finding(s), ${:.4}",
                     r.findings.len(),
