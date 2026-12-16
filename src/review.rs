@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Finding {
     pub file: String,
     #[serde(default)]
@@ -279,10 +279,24 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
             }
             let name = block["name"].as_str().unwrap_or("");
             if name == "report" {
-                let input = &block["input"];
-                let findings: Vec<Finding> =
-                    serde_json::from_value(input["findings"].clone()).unwrap_or_default();
-                let summary = input["summary"].as_str().unwrap_or("").to_string();
+                let (summary, findings) = match read_report(&block["input"]) {
+                    Ok(r) => r,
+                    // a report that cannot be read must not pass as "no problems": ask again,
+                    // and fail the run if it is still unreadable on the last turn
+                    Err(e) if !last => {
+                        results.push(json!({
+                            "type": "tool_result",
+                            "tool_use_id": block["id"],
+                            "is_error": true,
+                            "content": format!(
+                                "The report could not be read ({e}). Call report again: summary \
+                                 is plain text, findings is a JSON array of objects."
+                            ),
+                        }));
+                        continue;
+                    }
+                    Err(e) => bail!("the review's report could not be read: {e}"),
+                };
                 return Ok(Review {
                     model: opts.model.clone(),
                     findings,
@@ -308,6 +322,57 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
         }
     }
     bail!("no report after {} turns", opts.max_turns)
+}
+
+/// The summary and findings of a `report` call. Some models write the findings into the
+/// summary as raw tool-call text (`...</summary>\n<parameter name="findings">[...]`) and leave
+/// `findings` empty; those are recovered from the summary. Findings sent as a JSON string are
+/// parsed too. Anything else that does not read as findings is an error, never "no problems".
+fn read_report(input: &Value) -> std::result::Result<(String, Vec<Finding>), String> {
+    let mut summary = input["summary"].as_str().unwrap_or("").to_string();
+    let parse = |v: Value| -> std::result::Result<Vec<Finding>, String> {
+        serde_json::from_value(v).map_err(|e| format!("findings: {e}"))
+    };
+    let mut findings = match &input["findings"] {
+        Value::Null => Vec::new(),
+        Value::String(t) if t.trim().is_empty() => Vec::new(),
+        Value::String(t) => parse(serde_json::from_str(t).map_err(|e| format!("findings: {e}"))?)?,
+        v => parse(v.clone())?,
+    };
+    const LEAK: &str = "<parameter name=\"findings\">";
+    if let Some(at) = summary.find(LEAK) {
+        let rest = &summary[at + LEAK.len()..];
+        let leaked = match (rest.find('['), rest.rfind(']')) {
+            (Some(a), Some(b)) if b > a => serde_json::from_str::<Value>(&rest[a..=b])
+                .map_err(|e| format!("findings written into the summary: {e}"))
+                .and_then(parse),
+            _ => Err("findings written into the summary, but no list there".to_string()),
+        };
+        let mut note = "";
+        match leaked {
+            // both lists: keep every finding once
+            Ok(more) => {
+                for f in more {
+                    if !findings.contains(&f) {
+                        findings.push(f);
+                    }
+                }
+            }
+            // a broken leak only fails the report when it is all there is; beside readable
+            // findings it is dropped, and the summary says so
+            Err(e) if findings.is_empty() => return Err(e),
+            Err(_) => {
+                note = " (Part of the reviewer's findings could not be read and is left out.)"
+            }
+        }
+        summary = summary[..at]
+            .trim_end()
+            .trim_end_matches("</summary>")
+            .trim_end()
+            .to_string()
+            + note;
+    }
+    Ok((summary, findings))
 }
 
 /// Brug's animation for a review with `n` problems: one bonk per problem, at most five.
@@ -396,7 +461,54 @@ pub fn markdown_with(r: &Review, on_diff: &[usize], files_at: Option<&str>) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::{cut, numbered};
+    use super::{cut, numbered, read_report};
+    use serde_json::json;
+
+    #[test]
+    fn findings_leaked_into_the_summary_are_recovered() {
+        // as posted on cykaan/fl0wers#3: the findings came back inside the summary text
+        let input = json!({
+            "summary": "Adds a hotel style. One ordering change matters.</summary>\n<parameter name=\"findings\">[{\"file\":\"src/style.rs\",\"line\":1166,\"severity\":\"missed_case\",\"title\":\"t1\",\"body\":\"b1\"},{\"file\":\"src/style.rs\",\"line\":1172,\"severity\":\"nit\",\"title\":\"t2\",\"body\":\"b2\"}]",
+            "findings": []
+        });
+        let (summary, f) = read_report(&input).unwrap();
+        assert_eq!(summary, "Adds a hotel style. One ordering change matters.");
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].line, f[1].severity.as_str()), (Some(1166), "nit"));
+    }
+
+    #[test]
+    fn both_lists_are_merged_and_a_broken_leak_beside_good_findings_is_ignored() {
+        let one = json!({"file": "a.rs", "severity": "bug", "title": "t1", "body": "b1"});
+        let input = json!({
+            "summary": "Short.</summary>\n<parameter name=\"findings\">[{\"file\":\"a.rs\",\"severity\":\"bug\",\"title\":\"t1\",\"body\":\"b1\"},{\"file\":\"a.rs\",\"severity\":\"nit\",\"title\":\"t2\",\"body\":\"b2\"}]",
+            "findings": [one.clone()]
+        });
+        let (summary, f) = read_report(&input).unwrap();
+        assert_eq!(summary, "Short.");
+        let titles: Vec<&str> = f.iter().map(|x| x.title.as_str()).collect();
+        assert_eq!(titles, ["t1", "t2"]);
+        let broken = json!({"summary": "x</summary><parameter name=\"findings\">[{\"file\": ]", "findings": [one]});
+        let (summary, f) = read_report(&broken).unwrap();
+        assert!(summary.starts_with("x (Part of the reviewer's findings could not be read"));
+        assert_eq!(f.len(), 1);
+    }
+
+    #[test]
+    fn findings_as_a_string_or_missing_are_read() {
+        let s = json!({"summary": "x", "findings": "[{\"file\":\"a\",\"severity\":\"bug\",\"title\":\"t\",\"body\":\"b\"}]"});
+        assert_eq!(read_report(&s).unwrap().1.len(), 1);
+        let none = json!({"summary": "fine"});
+        assert_eq!(read_report(&none).unwrap(), ("fine".to_string(), vec![]));
+    }
+
+    #[test]
+    fn unreadable_findings_are_an_error_not_a_clean_review() {
+        assert!(read_report(&json!({"summary": "x", "findings": [{"file": 3}]})).is_err());
+        assert!(read_report(&json!({"summary": "x", "findings": "not json"})).is_err());
+        let broken = json!({"summary": "x</summary><parameter name=\"findings\">[{\"file\": ", "findings": []});
+        assert!(read_report(&broken).is_err());
+    }
 
     #[test]
     fn a_long_diff_is_cut_after_a_whole_line() {
