@@ -205,11 +205,13 @@ fn main() -> Result<()> {
                 eprintln!("no change to review");
                 return Ok(());
             }
-            let r = review::review(&git, &base, &options(&common, &push.title)?)?;
+            let mut r = review::review(&git, &base, &options(&common, &push.title)?)?;
+            // Every comment sends an email: only problems this push made are worth one.
+            r.findings
+                .retain(|f| f.severity != "nit" && f.severity != "pre_existing");
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else if r.findings.is_empty() {
-                // Every comment sends an email, so a clean push stays quiet.
                 eprintln!("no problems found, ${:.4}: no comment", r.cost_usd);
             } else {
                 github::post_on_commit(&push, &r)?;

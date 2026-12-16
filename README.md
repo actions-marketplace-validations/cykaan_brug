@@ -61,9 +61,10 @@ and let the job's condition through for them:
     if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
 ```
 
-brug then reviews all the commits of a push together and comments on the last one. When it finds
-nothing it posts nothing. The brug-bonks app can post these with its read access to the contents;
-without the app the workflow needs `contents: write`.
+brug then reviews all the commits of a push together and comments on the last one. Nits and
+problems that were there before are left out, and when nothing remains it posts nothing.
+
+Until `ANTHROPIC_API_KEY` is added to the repository, the action only says so and passes.
 
 Lock files and minified files are left out of the diff, and a diff over 300 KB is cut (the comment
 says so).

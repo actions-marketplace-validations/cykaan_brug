@@ -23,26 +23,35 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Check that the key is there
+      if: inputs.anthropic-api-key == ''
+      shell: bash
+      run: echo "::notice::brug has no anthropic-api-key, so this change was not reviewed."
     - name: Fingerprint brug's source
+      if: inputs.anthropic-api-key != ''
       id: src
       shell: bash
       run: echo "hash=$(cd "$GITHUB_ACTION_PATH" && cat Cargo.lock src/*.rs assets/*.txt | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
     - name: Cache the brug build
+      if: inputs.anthropic-api-key != ''
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/brug-target
         key: brug-${{ runner.os }}-${{ steps.src.outputs.hash }}
     - name: Build brug
+      if: inputs.anthropic-api-key != ''
       shell: bash
       run: cargo build --release --locked --quiet --manifest-path "$GITHUB_ACTION_PATH/Cargo.toml" --target-dir "$RUNNER_TEMP/brug-target"
     - name: Act as the brug app
       id: app
-      if: inputs.app-id != '' && inputs.app-private-key != ''
+      if: inputs.anthropic-api-key != '' && inputs.app-id != '' && inputs.app-private-key != ''
+      continue-on-error: true # not installed on this repository: post as github-actions instead
       uses: actions/create-github-app-token@v2
       with:
         app-id: ${{ inputs.app-id }}
         private-key: ${{ inputs.app-private-key }}
     - name: Review the change
+      if: inputs.anthropic-api-key != ''
       shell: bash
       env:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
