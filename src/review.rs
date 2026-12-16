@@ -101,7 +101,7 @@ fn tools() -> Value {
                 "summary": {"type": "string", "description": "one or two sentences"},
                 "findings": {"type": "array", "items": {"type": "object", "properties": {
                     "file": {"type": "string"},
-                    "line": {"type": "integer"},
+                    "line": {"type": "integer", "description": "the line that is wrong, by the number shown in the diff or by read_file"},
                     "severity": {"type": "string", "enum": ["bug", "missed_case", "test", "nit", "pre_existing"]},
                     "title": {"type": "string"},
                     "body": {"type": "string", "description": "what is wrong and why"},
@@ -110,6 +110,47 @@ fn tools() -> Value {
             }, "required": ["summary", "findings"]}
         }
     ])
+}
+
+/// The diff with each line's number in the new file in front of it, so the model reads line
+/// numbers instead of counting them. Removed lines have no number there.
+fn numbered(diff: &str) -> String {
+    let mut out = String::with_capacity(diff.len() * 5 / 4);
+    let (mut next, mut old_left, mut new_left) = (0u64, 0u64, 0u64);
+    for line in diff.split_terminator('\n') {
+        let mut number = None;
+        if old_left == 0 && new_left == 0 {
+            if let Some((old, new)) = hunk(line) {
+                old_left = old.1;
+                (next, new_left) = new;
+            }
+        } else if line.starts_with('-') {
+            old_left = old_left.saturating_sub(1);
+        } else if !line.starts_with('\\') {
+            if !line.starts_with('+') {
+                old_left = old_left.saturating_sub(1);
+            }
+            new_left = new_left.saturating_sub(1);
+            number = Some(next);
+            next += 1;
+        }
+        match number {
+            Some(n) => out.push_str(&format!("{n:>6} {line}\n")),
+            None => out.push_str(&format!("{:>6} {line}\n", "")),
+        }
+    }
+    out
+}
+
+/// `@@ -a,b +c,d @@` as ((a, b), (c, d)); a missing count is 1.
+fn hunk(line: &str) -> Option<((u64, u64), (u64, u64))> {
+    let mut words = line.strip_prefix("@@ ")?.split(' ');
+    let mut range = |sign: char| {
+        let word = words.next()?.strip_prefix(sign)?;
+        let (start, count) = word.split_once(',').unwrap_or((word, "1"));
+        Some((start.parse().ok()?, count.parse().ok()?))
+    };
+    Some((range('-')?, range('+')?))
 }
 
 fn api_call(body: &Value) -> Result<Value> {
@@ -176,10 +217,11 @@ pub fn review(repo: &Repo, base: &str, opts: &Options) -> Result<Review> {
         );
     }
     let first = format!(
-        "PR title: {}\n\nChanged files:\n{}\n\nDiff:\n```diff\n{}\n```",
+        "PR title: {}\n\nChanged files:\n{}\n\nDiff (the number before a line is its line number in the new file; \
+         removed lines have none):\n```diff\n{}\n```",
         opts.title,
         files.join("\n"),
-        diff
+        numbered(&diff)
     );
     let mut messages = vec![
         json!({"role": "user", "content": [{"type": "text", "text": first, "cache_control": {"type": "ephemeral"}}]}),
@@ -316,4 +358,34 @@ pub fn markdown_with(r: &Review, on_diff: &[usize]) -> String {
         r.model, r.usage.calls, r.usage.tool_calls, r.cost_usd, r.seconds
     ));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::numbered;
+
+    #[test]
+    fn diff_lines_carry_their_number_in_the_new_file() {
+        // "--- x" and "+++ y" inside a hunk are a removed and an added line, not file headers.
+        let diff = "--- a/a.rs\n+++ b/a.rs\n@@ -10,3 +10,4 @@ fn x()\n a\n--- x\n+++ y\n+c\n d\n\\ No newline at end of file\n@@ -40 +43 @@\n-p\n+q\n--- /dev/null\n+++ b/n.md\n@@ -0,0 +1 @@\n+one\n";
+        let want = [
+            "       --- a/a.rs",
+            "       +++ b/a.rs",
+            "       @@ -10,3 +10,4 @@ fn x()",
+            "    10  a",
+            "       --- x",
+            "    11 +++ y",
+            "    12 +c",
+            "    13  d",
+            "       \\ No newline at end of file",
+            "       @@ -40 +43 @@",
+            "       -p",
+            "    43 +q",
+            "       --- /dev/null",
+            "       +++ b/n.md",
+            "       @@ -0,0 +1 @@",
+            "     1 +one",
+        ];
+        assert_eq!(numbered(diff).lines().collect::<Vec<_>>(), want);
+    }
 }
