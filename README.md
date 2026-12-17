@@ -1,32 +1,112 @@
-# brug
+<p align="center">
+  <img src="assets/logo.png" alt="Brug Bonks: one big B shared by the two words, in shaded red dots" width="300">
+</p>
 
-A small reviewer for pull requests and pushes. It reads the diff, gives it to Claude together
-with a few review *skills* (Markdown files in `skills/`), lets Claude read and search the
-repository at that revision, and prints the problems it found.
+<h1 align="center">brug</h1>
 
-```sh
-ANTHROPIC_API_KEY=... brug review --repo path/to/repo --base origin/main --head my-branch --title "fix: ..."
+<p align="center"><em>Brug bald. Brug have stick.<br>
+Brug read your code, and Brug not mad. Only bonk.</em></p>
+
+<p align="center"><strong>Every bug costs a villager a bonk.</strong><br>
+<b>Hatayı bulur, köylüye vurur.</b> A small code reviewer for GitHub. It reads each push and each pull
+request with Claude, looks things up in your repository before it speaks, and comments on the line
+that is wrong. One villager gets bonked per problem. When there is nothing to say about a push, it says
+nothing.</p>
+
+<p align="center">
+  <a href="https://github.com/cykaan/brug/actions/workflows/brug.yml"><img alt="Reviewed by brug" src="https://github.com/cykaan/brug/actions/workflows/brug.yml/badge.svg"></a>
+  <a href="#license"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <a href="#made-in-türkiye"><img alt="Made in Türkiye" src="https://img.shields.io/badge/made%20in-T%C3%BCrkiye-e30a17"></a>
+</p>
+
+```yaml
+- uses: cykaan/brug@main
+  with:
+    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-`--model` picks the model (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`; Haiku with the skills is the default);
-`--no-skills` reviews without the skill files.
+![Brug walks up to three villagers, bonks each on the head and collects the gold they drop](assets/brug-3.gif)
 
-## Review every pull request
+*Three problems, three bonks. This is the top of a real review comment.*
 
-Add `ANTHROPIC_API_KEY` as a repository secret, then this workflow as
-`.github/workflows/brug.yml`:
+## A real run
+
+A pull request with two mistakes put in on purpose ([#2](https://github.com/cykaan/brug/pull/2)):
+
+```python
+for number, unit in re.findall(r"(\d)([hms])", text):
+```
+
+> **bug**: Regex only reads one digit per number, so "1h30m" parses as 3600 seconds
+>
+> Example: parse("1h30m") returns 3600; parse("12m") returns 120. Expected 5400 and 720.
+
+Both mistakes found, each on its own line, for $0.0010.
+
+Measured on all 260 reviews brug did in three repositories between 14 and 17 December 2026, with the
+default model:
+
+| What | Result |
+| --- | --- |
+| A usual review | **$0.012** (median); nine in ten under $0.027 |
+| The dearest one | $0.061 |
+| The whole program | **2.4 MB**, one file |
+
+## How good is it?
+
+Good enough to be worth a cent, not good enough to replace you. On 13 pull requests with 14 known
+problems, every finding read by hand:
+
+| Model | Known problems found | Findings on the 6 clean ones | Cost for all 13 |
+| --- | --- | --- | --- |
+| **Haiku 5.5** (default) | 5 of 14 | 0 | $0.05 |
+| Sonnet 5.5 | 6 of 14 | 3 | $0.72 |
+| Opus 5.5 | 8 of 14 | 0 | $2.82 |
+
+Haiku found 6 when the test was repeated two days later, so read these as "about". The review skills were
+written after these problems were known, which flatters the numbers. The whole story:
+[`bench/RESULTS-2026-12-14.md`](bench/RESULTS-2026-12-14.md).
+
+## What it does
+
+- **Reads before it talks.** Claude gets the diff and can open files, list folders and search the
+  repository at that exact revision, to find the caller, the helper or the test.
+- **Comments where it hurts.** On a pull request, findings land on the changed lines and the rest go in
+  the summary. On a push, one comment on the last commit links to each line.
+- **Keeps quiet.** On a push, nits and problems that were there before are left out, and a clean push
+  gets no comment. Findings brug could not check itself are never posted.
+- **Shows an input that breaks it.** A finding says what goes in, what comes out and what should have.
+- **Learns from plain text.** What it knows about reviewing is in [`skills/`](skills): four short Markdown
+  files on regular expressions, tests and CI, paths and shell, and how to write a review.
+- **Skips the noise.** Lock files and minified files are left out. A diff over 300 KB is cut, and the
+  comment says so.
+- **Bonks.** Up to five villagers, drawn in text characters by [`scripts/animate.py`](scripts/animate.py).
+
+| Nothing wrong | One problem | Five or more |
+| --- | --- | --- |
+| ![](assets/brug-0.gif) | ![](assets/brug-1.gif) | ![](assets/brug-5.gif) |
+
+## Install
+
+1. Get a [Claude API key](https://platform.claude.com/settings/keys) and add it to your repository as a
+   secret named `ANTHROPIC_API_KEY` (Settings > Secrets and variables > Actions).
+2. Save this as `.github/workflows/brug.yml`:
 
 ```yaml
 name: brug
 on:
+  push:
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
-  contents: read
+  contents: write # to comment on commits; "read" is enough for pull requests only
   pull-requests: write
 jobs:
   review:
-    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,49 +115,61 @@ jobs:
       - uses: cykaan/brug@main
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # Optional: post as the brug-bonks app instead of github-actions.
-          app-id: 6220148
-          app-private-key: ${{ secrets.BRUG_PRIVATE_KEY }}
 ```
 
-brug posts one review per push: findings on changed lines become comments on those lines, the
-rest go in the review's body, under Brug's animation (one bonked villager per problem).
+Leave out the `push` part if your changes always come as pull requests. Until the key is there, brug
+passes without reviewing.
 
-## Review every push
+| Option | What it is for |
+| --- | --- |
+| `model` | `claude-haiku-5-5` (default), `claude-sonnet-5-5` or `claude-opus-5-5` |
+| `app-id`, `app-private-key` | post under the name and picture of a GitHub App of your own, instead of github-actions |
 
-For a project whose changes go straight to the main branch, let the same workflow run on pushes too:
+## Commands
 
-```yaml
-on:
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+On your own computer, with [Rust](https://rustup.rs) installed:
+
+```sh
+git clone https://github.com/cykaan/brug && cd brug && cargo build --release
 ```
 
-and let the job's condition through for them:
-
-```yaml
-    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+```text
+brug review --repo <path> --base origin/main      review a branch and print the findings
+brug pr --repo-name owner/name --number 12        review a pull request and post it
+brug pr ... --dry-run                             the same, printed instead of posted
+brug bench --repos <path> --out <path>            the benchmark above
 ```
 
-brug then reviews all the commits of a push together and comments on the last one. Nits and
-problems that were there before are left out, and when nothing remains it posts nothing.
+All need `ANTHROPIC_API_KEY`; `pr` also needs `GITHUB_TOKEN` and a clone that has the pull request's commits.
+Run them from the brug folder, or say where the skills are with `--skills <path>/skills`.
 
-Until `ANTHROPIC_API_KEY` is added to the repository, the action only says so and passes.
+## What it won't do
 
-Lock files and minified files are left out of the diff, and a diff over 300 KB is cut (the comment
-says so).
+- **It won't find everything.** See the table above. Keep your tests and your own eyes.
+- **It won't change your code.** It comments; you decide.
+- **It won't run your code.** It reads, so what only shows when running can slip past.
+- **It won't review pull requests from forks.** GitHub does not give them your secrets.
+- **It isn't private by magic.** The diff and the files it opens are sent to the Claude API under your key.
 
-To review a pull request by hand: `GITHUB_TOKEN=... ANTHROPIC_API_KEY=... brug pr --repo-name owner/name --number 12`
-(add `--dry-run` to print the review instead of posting it).
+If Brug bonked an innocent villager, [open an issue](https://github.com/cykaan/brug/issues) with a link to
+the comment. Wrong findings are the most useful thing you can send.
 
-## Benchmark
+## Standing on
 
-`bench/cases.json` holds pull requests whose problems are known (found by an outside reviewer and
-fixed), and pull requests where none were found. `brug bench` reviews each one and counts how many
-known problems were found, how many other findings came up, and what it cost. The key-phrase match
-is only a first pass: every finding is read by hand before it counts.
+[Claude](https://platform.claude.com/docs) by Anthropic, which does the reading.
+[CodeRabbit](https://www.coderabbit.ai), whose reviews showed how useful a comment on the right line is, and
+whose findings are the known problems in the benchmark.
 
-The skills were written after the known problems were found, so the "with skills" score on this set
-is optimistic; new cases are needed to measure them fairly.
+## Made in Türkiye
+
+Made in Türkiye 🇹🇷 by [Kaan](https://github.com/cykaan) ([@themightybok](https://x.com/themightybok)),
+who also makes [Fl0wers](https://github.com/cykaan/fl0wers) (real cities as game levels),
+[kımıltı](https://github.com/cykaan/kimilti) (motion for `.glb` scenes) and
+[Sculta-TR](https://github.com/cykaan/sculta-tr) (3D modelling for agents, Turkish first).
+Brug reviews the first two on every push.
+
+## License
+
+[MIT](LICENSE). Use it in any project, open or closed.
+
+© 2026 Kaan and the brug contributors.
