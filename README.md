@@ -20,7 +20,7 @@ nothing.</p>
 </p>
 
 ```yaml
-- uses: cykaan/brug@main
+- uses: cykaan/brug@v1
   with:
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -133,7 +133,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: cykaan/brug@main
+      - uses: cykaan/brug@v1
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
