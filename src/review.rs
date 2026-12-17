@@ -19,6 +19,27 @@ pub struct Finding {
     pub example: String,
 }
 
+impl Finding {
+    /// The reviewer itself says it could not check this one. Only its own ways of saying so count:
+    /// "the server could not verify the token" is about the code.
+    pub fn is_unsure(&self) -> bool {
+        const SAYS_SO: [&str; 9] = [
+            "Unverified:",
+            "Unverified.",
+            "(unverified)",
+            "`unverified`",
+            "not verified here",
+            "I could not verify",
+            "I could not confirm",
+            "I could not check",
+            "if that is right",
+        ];
+        [&self.title, &self.body, &self.example]
+            .iter()
+            .any(|text| SAYS_SO.iter().any(|s| text.contains(s)))
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct Usage {
     pub input: u64,
@@ -461,7 +482,21 @@ pub fn markdown_with(r: &Review, on_diff: &[usize], files_at: Option<&str>) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::{cut, numbered, read_report};
+    #[test]
+    fn a_finding_the_reviewer_doubts_is_unsure() {
+        let unsure = |body: &str| {
+            let f = json!({"file": "a", "severity": "bug", "title": "t", "body": body});
+            serde_json::from_value::<Finding>(f).unwrap().is_unsure()
+        };
+        assert!(unsure("Every PR fails. Unverified: depends on the action."));
+        assert!(unsure("I could not check the API's rules."));
+        assert!(!unsure("An unverified user can log in."));
+        assert!(!unsure(
+            "It returns Ok when it could not verify the signature."
+        ));
+    }
+
+    use super::{cut, numbered, read_report, Finding};
     use serde_json::json;
 
     #[test]

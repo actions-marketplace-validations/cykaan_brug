@@ -175,7 +175,8 @@ fn main() -> Result<()> {
             };
             let git = git::Repo::new(&repo, &pr.head)?;
             let opts = options(&common, &pr.title)?;
-            let r = review::review(&git, &pr.base, &opts)?;
+            let mut r = review::review(&git, &pr.base, &opts)?;
+            r.findings.retain(|f| !f.is_unsure());
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else {
@@ -208,7 +209,7 @@ fn main() -> Result<()> {
             let mut r = review::review(&git, &base, &options(&common, &push.title)?)?;
             // Every comment sends an email: only problems this push made are worth one.
             r.findings
-                .retain(|f| f.severity != "nit" && f.severity != "pre_existing");
+                .retain(|f| f.severity != "nit" && f.severity != "pre_existing" && !f.is_unsure());
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else if r.findings.is_empty() {

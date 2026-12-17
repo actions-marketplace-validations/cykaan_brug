@@ -66,12 +66,18 @@ impl Repo {
     }
 
     /// What a push to a branch is compared with: the commit the branch was at before, or the
-    /// head's parent when there is none (a new branch) or it is gone (a forced push).
+    /// head's parent when there is none (a new branch) or the head does not build on it (a forced
+    /// push: from where the two part, the diff would hold commits this push did not bring).
     /// `None` for a repository's very first commit.
     pub fn push_base(&self, before: &str) -> Option<String> {
         [before.to_string(), format!("{}^", self.head)]
             .into_iter()
-            .find(|c| !c.is_empty() && self.git(&["merge-base", c, &self.head]).is_ok())
+            .find(|c| {
+                !c.is_empty()
+                    && self
+                        .git(&["merge-base", "--is-ancestor", c, &self.head])
+                        .is_ok()
+            })
     }
 
     pub fn changed_files(&self, base: &str) -> Result<Vec<String>> {
@@ -154,5 +160,51 @@ impl Repo {
             Ok(out) => out,
             Err(e) => format!("error: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Repo;
+    use std::process::Command;
+
+    #[test]
+    fn a_push_is_compared_with_what_it_builds_on() {
+        let dir = std::env::temp_dir().join(format!("brug-push-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let commit = |name: &str| {
+            std::fs::write(dir.join(name), name).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-q", "--no-gpg-sign", "-m", name]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q"]);
+        let first = commit("first");
+        let old = commit("old");
+        git(&["checkout", "-q", "--detach", &first]);
+        let theirs = commit("theirs");
+        let head = commit("rebased");
+
+        let base = |head: &str, before: &str| {
+            let repo = Repo::new(&dir, head).unwrap();
+            repo.push_base(before).map(|b| git(&["rev-parse", &b]))
+        };
+        assert_eq!(base(&head, &first), Some(first.clone())); // an ordinary push of two commits
+        assert_eq!(base(&head, &old), Some(theirs.clone())); // a forced push
+        assert_eq!(base(&head, &"0".repeat(40)), Some(theirs)); // a new branch
+        assert_eq!(base(&first, &"0".repeat(40)), None); // the first commit
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
