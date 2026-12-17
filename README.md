@@ -45,8 +45,9 @@ Both mistakes found, each on its own line, for $0.0010.
 
 ## What it costs
 
-You pay Anthropic for the Claude API under your own key; brug itself is free. These are the bills of all 261
-reviews brug did in three repositories between 14 and 17 December 2026, with the default model:
+You pay Anthropic for the Claude API under your own key; brug itself is free. These numbers are from the 261
+reviews brug did in three repositories between 14 and 17 December 2026, with the default model. By size, for
+the 82 of them that were pushes to the main branch:
 
 | Lines changed in the push | Usual cost (median) | Nine in ten cost less than |
 | --- | --- | --- |
@@ -56,7 +57,7 @@ reviews brug did in three repositories between 14 and 17 December 2026, with the
 | 501 to 1,000 | $0.013 | $0.031 |
 | more than 1,000 | $0.015 | $0.031 |
 
-The dearest review of all was $0.061. Over a month, at the average of $0.0136 a review:
+The dearest of all 261 was $0.061. Over a month, at the average of $0.0136 a review:
 
 | Pushes and pull request updates a day | About, per month |
 | --- | --- |
