@@ -43,14 +43,34 @@ for number, unit in re.findall(r"(\d)([hms])", text):
 
 Both mistakes found, each on its own line, for $0.0010.
 
-Measured on all 260 reviews brug did in three repositories between 14 and 17 December 2026, with the
-default model:
+## What it costs
 
-| What | Result |
+You pay Anthropic for the Claude API under your own key; brug itself is free. These are the bills of all 261
+reviews brug did in three repositories between 14 and 17 December 2026, with the default model:
+
+| Lines changed in the push | Usual cost (median) | Nine in ten cost less than |
+| --- | --- | --- |
+| up to 50 | $0.001 | $0.013 |
+| 51 to 200 | $0.007 | $0.011 |
+| 201 to 500 | $0.012 | $0.023 |
+| 501 to 1,000 | $0.013 | $0.031 |
+| more than 1,000 | $0.015 | $0.031 |
+
+The dearest review of all was $0.061. Over a month, at the average of $0.0136 a review:
+
+| Pushes and pull request updates a day | About, per month |
 | --- | --- |
-| A usual review | **$0.012** (median); nine in ten under $0.027 |
-| The dearest one | $0.061 |
-| The whole program | **2.4 MB**, one file |
+| 5 | $2 |
+| 20 | $8 |
+| 50 | $20 |
+| 150 (two projects with AI agents pushing all day) | $61 |
+
+Other models cost more. In the benchmark below a review came to about $0.004 with Haiku, $0.06 with Sonnet
+and $0.22 with Opus. Every review comment ends with what it cost, and a push with no findings has its cost
+in the Actions log.
+
+GitHub runs brug for free in public repositories. In private ones each run uses some of your plan's Actions
+minutes. The program is one 2.4 MB file, built once and then cached.
 
 ## How good is it?
 
@@ -118,7 +138,7 @@ jobs:
 ```
 
 Leave out the `push` part if your changes always come as pull requests. Until the key is there, brug
-passes without reviewing.
+passes without reviewing. What to expect on the bill: [What it costs](#what-it-costs).
 
 | Option | What it is for |
 | --- | --- |
