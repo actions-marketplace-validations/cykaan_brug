@@ -7,7 +7,7 @@ on:
     inputs:
       models:
         description: models to run, space-separated
-        default: claude-haiku-5-5 claude-sonnet-5-5 claude-opus-5-5
+        default: claude-haiku-5-5 claude-sonnet-5-6 claude-opus-5-6
       only:
         description: only cases whose id contains this text (empty for all)
         default: ""
