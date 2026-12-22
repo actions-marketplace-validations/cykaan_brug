@@ -34,9 +34,51 @@ impl Finding {
             "I could not check",
             "if that is right",
         ];
-        [&self.title, &self.body, &self.example]
-            .iter()
-            .any(|text| SAYS_SO.iter().any(|s| text.contains(s)))
+        let title = self.title.to_lowercase();
+        self.severity == "unverified"
+            || ["unverified:", "probably ", "probable "]
+                .iter()
+                .any(|s| title.starts_with(s))
+            || [&self.title, &self.body, &self.example]
+                .iter()
+                .any(|text| SAYS_SO.iter().any(|s| text.contains(s)))
+    }
+
+    /// A guess at what a formatter would say about source code. The model cannot run one: in 239
+    /// comments on two projects, `cargo fmt --check` was clean at every commit it was guessed to fail on.
+    /// A finding on the CI or formatter settings themselves is not one.
+    pub fn is_format_guess(&self) -> bool {
+        const TOOLS: [&str; 7] = [
+            "rustfmt",
+            "cargo fmt",
+            "gofmt",
+            "prettier",
+            "clang-format",
+            "ruff format",
+            "black --check",
+        ];
+        const LAYOUT: [&str; 7] = [
+            "format",
+            "columns",
+            "too long",
+            "one line",
+            "split across lines",
+            "split over lines",
+            "over 100",
+        ];
+        const SOURCE: [&str; 17] = [
+            "rs", "go", "js", "jsx", "mjs", "ts", "tsx", "vue", "css", "py", "c", "h", "cc", "cpp",
+            "hpp", "java", "kt",
+        ];
+        let has = |text: &str, any: &[&str]| any.iter().any(|s| text.contains(s));
+        let title = self.title.to_lowercase();
+        let source = self
+            .file
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| SOURCE.contains(&ext));
+        source
+            && (has(&title, &TOOLS)
+                || has(&title, &LAYOUT) && has(&self.body.to_lowercase(), &TOOLS))
     }
 }
 
@@ -713,8 +755,41 @@ mod tests {
         assert!(unsure("Every PR fails. Unverified: depends on the action."));
         assert!(unsure("I could not check the API's rules."));
         assert!(!unsure("An unverified user can log in."));
+        let titled = |severity: &str, title: &str| {
+            let f = json!({"file": "a", "severity": severity, "title": title, "body": "b"});
+            serde_json::from_value::<Finding>(f).unwrap().is_unsure()
+        };
+        assert!(titled("unverified", "t") && titled("nit", "Probable clippy lint"));
+        assert!(!titled("bug", "Unverified users can log in"));
         assert!(!unsure(
             "It returns Ok when it could not verify the signature."
+        ));
+    }
+
+    #[test]
+    fn a_guess_at_the_formatter_is_told_from_a_finding_about_it() {
+        let guess = |file: &str, title: &str, body: &str| {
+            let f = json!({"file": file, "severity": "test", "title": title, "body": body});
+            serde_json::from_value::<Finding>(f)
+                .unwrap()
+                .is_format_guess()
+        };
+        assert!(guess("a.rs", "Test block is not rustfmt-clean", "b"));
+        assert!(guess(
+            "a.rs",
+            "Line over 100 columns",
+            "cargo fmt --check fails."
+        ));
+        assert!(!guess("a.rs", "Sum over 100 rows overflows", "It wraps."));
+        assert!(!guess(
+            "a.rs",
+            "Date format is wrong",
+            "Prints the month first."
+        ));
+        assert!(!guess(
+            ".github/workflows/ci.yml",
+            "cargo fmt runs without --check",
+            "b"
         ));
     }
 
