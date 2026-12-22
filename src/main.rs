@@ -1,8 +1,9 @@
 mod git;
 mod github;
 mod review;
+mod said;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::json;
@@ -17,7 +18,7 @@ struct Cli {
 
 #[derive(clap::Args, Clone)]
 struct Common {
-    /// claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5
+    /// claude-haiku-5-5, claude-sonnet-5-6 or claude-opus-5-6
     #[arg(long, default_value = "claude-haiku-5-5")]
     model: String,
     /// Folder of skill files (Markdown) loaded into the system prompt.
@@ -57,9 +58,9 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
         /// owner/name, when not running in GitHub Actions.
-        #[arg(long)]
+        #[arg(long, requires = "number")]
         repo_name: Option<String>,
-        #[arg(long)]
+        #[arg(long, requires = "repo_name")]
         number: Option<u64>,
         /// Print the review instead of posting it.
         #[arg(long)]
@@ -138,7 +139,36 @@ fn options(c: &Common, title: &str) -> Result<review::Options> {
         title: title.to_string(),
         max_turns: c.max_turns,
         context_lines: c.context,
+        said: String::new(),
     })
+}
+
+fn history_hint(repo: &Path) -> String {
+    format!(
+        "{} does not have the commits to compare: in GitHub Actions, give actions/checkout `fetch-depth: 0`",
+        repo.display()
+    )
+}
+
+/// A review that could not be posted is paid for all the same: leave it in the log.
+fn keep_on_error(posted: Result<()>, r: &review::Review) -> Result<()> {
+    if posted.is_err() {
+        eprintln!("the review could not be posted; here it is:\n");
+        eprintln!("{}", review::markdown(r));
+    }
+    posted
+}
+
+/// Take out what the reviewer only guessed, and name it in the log so nothing goes missing unseen.
+fn leave_out_guesses(r: &mut review::Review) {
+    r.findings.retain(|f| {
+        let guess = f.is_unsure() || f.is_format_guess();
+        if guess {
+            // quoted, so a title cannot start a line of its own that GitHub reads as a command
+            eprintln!("left out as a guess: {:?} {:?}", f.file, f.title);
+        }
+        !guess
+    });
 }
 
 fn main() -> Result<()> {
@@ -173,14 +203,42 @@ fn main() -> Result<()> {
                 (Some(name), Some(n)) => github::fetch(&name, n)?,
                 _ => github::from_event()?,
             };
-            let git = git::Repo::new(&repo, &pr.head)?;
-            let opts = options(&common, &pr.title)?;
+            let git = git::Repo::new(&repo, &pr.head).with_context(|| history_hint(&repo))?;
+            // GitHub shows three lines around each change, and takes comments only there
+            let shown = git.diff(&pr.base, 3).with_context(|| history_hint(&repo))?;
+            if shown.is_empty() {
+                eprintln!("no change to review (lock files and minified files are left out)");
+                return Ok(());
+            }
+            // Without the earlier reviews this one is only longer than it has to be.
+            let earlier = github::earlier(&pr, &git).unwrap_or_else(|e| {
+                eprintln!("earlier reviews could not be read ({e:#}); findings may repeat");
+                None
+            });
+            let said = earlier.clone().unwrap_or_default();
+            let mut opts = options(&common, &pr.title)?;
+            if !said.is_empty() {
+                opts.said = said::for_model(&said);
+            }
             let mut r = review::review(&git, &pr.base, &opts)?;
-            r.findings.retain(|f| !f.is_unsure());
+            let reported = r.findings.len();
+            leave_out_guesses(&mut r);
+            // the summary was written with the guesses in mind: do not let it contradict the list
+            if r.findings.is_empty() && reported > 0 {
+                r.summary = "Read the change; only guesses came up, and they are left out.".into();
+            }
+            let found = r.findings.len();
+            r.findings.retain(|f| !said::is_repeat(f, &said));
+            let repeats = found - r.findings.len();
             if dry_run {
                 print!("{}", review::markdown(&r));
+            } else if r.findings.is_empty() && earlier.is_some() {
+                eprintln!(
+                    "nothing new since the last review ({repeats} repeated), ${:.4}: no comment",
+                    r.cost_usd
+                );
             } else {
-                github::post(&pr, &r, &git.diff(&pr.base, 3)?)?; // GitHub shows three lines around each change
+                keep_on_error(github::post(&pr, &r, &shown, repeats), &r)?;
                 eprintln!(
                     "posted: {} finding(s), ${:.4}",
                     r.findings.len(),
@@ -199,6 +257,9 @@ fn main() -> Result<()> {
             };
             let git = git::Repo::new(&repo, &push.head)?;
             let Some(base) = git.push_base(&push.before) else {
+                if git.has_parent() {
+                    bail!("{}", history_hint(&repo));
+                }
                 eprintln!("the first commit of the repository: nothing to compare it with");
                 return Ok(());
             };
@@ -209,13 +270,14 @@ fn main() -> Result<()> {
             let mut r = review::review(&git, &base, &options(&common, &push.title)?)?;
             // Every comment sends an email: only problems this push made are worth one.
             r.findings
-                .retain(|f| f.severity != "nit" && f.severity != "pre_existing" && !f.is_unsure());
+                .retain(|f| f.severity != "nit" && f.severity != "pre_existing");
+            leave_out_guesses(&mut r);
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else if r.findings.is_empty() {
                 eprintln!("no problems found, ${:.4}: no comment", r.cost_usd);
             } else {
-                github::post_on_commit(&push, &r)?;
+                keep_on_error(github::post_on_commit(&push, &r), &r)?;
                 eprintln!(
                     "posted: {} finding(s), ${:.4}",
                     r.findings.len(),

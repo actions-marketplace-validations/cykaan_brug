@@ -9,7 +9,7 @@ inputs:
     description: A Claude API key (keep it in a repository secret).
     required: true
   model:
-    description: claude-haiku-5-5 (default), claude-sonnet-5-5 or claude-opus-5-5
+    description: claude-haiku-5-5 (default), claude-sonnet-5-6 or claude-opus-5-6
     default: claude-haiku-5-5
   app-id:
     description: The brug GitHub App's ID. With app-private-key, reviews are posted as the app (its name and picture).
@@ -31,15 +31,21 @@ runs:
       if: inputs.anthropic-api-key != ''
       id: src
       shell: bash
-      run: echo "hash=$(cd "$GITHUB_ACTION_PATH" && cat Cargo.lock src/*.rs assets/*.txt | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # The system image and processor type are part of the key: a program built on one may not start on another.
+      run: |
+        hash=$(cd "$GITHUB_ACTION_PATH" && cat Cargo.toml Cargo.lock src/*.rs assets/*.txt | sha256sum | cut -c1-16)
+        echo "key=brug-${ImageOS:-$RUNNER_OS}-$RUNNER_ARCH-$hash" >> "$GITHUB_OUTPUT"
     - name: Cache the brug build
       if: inputs.anthropic-api-key != ''
+      id: cache
       uses: actions/cache@v4
       with:
-        path: ${{ runner.temp }}/brug-target
-        key: brug-${{ runner.os }}-${{ steps.src.outputs.hash }}
+        path: |
+          ${{ runner.temp }}/brug-target/release/brug
+          ${{ runner.temp }}/brug-target/release/brug.exe
+        key: ${{ steps.src.outputs.key }}
     - name: Build brug
-      if: inputs.anthropic-api-key != ''
+      if: inputs.anthropic-api-key != '' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: cargo build --release --locked --quiet --manifest-path "$GITHUB_ACTION_PATH/Cargo.toml" --target-dir "$RUNNER_TEMP/brug-target"
     - name: Act as the brug app
@@ -56,5 +62,7 @@ runs:
       env:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         GITHUB_TOKEN: ${{ steps.app.outputs.token || inputs.github-token }}
+        BRUG_MODEL: ${{ inputs.model }}
+        BRUG_COMMAND: ${{ github.event_name == 'push' && 'push' || 'pr' }}
       run: |
-        "$RUNNER_TEMP/brug-target/release/brug" "${{ github.event_name == 'push' && 'push' || 'pr' }}" --repo . --model "${{ inputs.model }}" --skills "$GITHUB_ACTION_PATH/skills"
+        "$RUNNER_TEMP/brug-target/release/brug" "$BRUG_COMMAND" --repo . --model "$BRUG_MODEL" --skills "$GITHUB_ACTION_PATH/skills"

@@ -66,6 +66,10 @@ The dearest of all 261 was $0.061. Over a month, at the average of $0.0136 a rev
 | 50 | $20 |
 | 150 (two projects with AI agents pushing all day) | $61 |
 
+Haiku's price per token is five times as high for a request over 100,000 tokens, which only a very large
+change reaches. Until 22 December 2026 brug did not count that, so the largest reviews above may have cost
+more than shown.
+
 Other models cost more. In the benchmark below a review came to about $0.004 with Haiku, $0.06 with Sonnet
 and $0.22 with Opus. Every review comment ends with what it cost, and a push with no findings has its cost
 in the Actions log.
@@ -95,12 +99,16 @@ written after these problems were known, which flatters the numbers. The whole s
 - **Comments where it hurts.** On a pull request, findings land on the changed lines and the rest go in
   the summary. On a push, one comment on the last commit links to each line.
 - **Keeps quiet.** On a push, nits and problems that were there before are left out, and a clean push
-  gets no comment. Findings brug could not check itself are never posted.
+  gets no comment. Findings brug could not check itself are never posted, nor
+  are guesses at what a code formatter would say. When a pull request gets new
+  commits, what brug said before is not said again, and if there is nothing new there is no comment.
 - **Shows an input that breaks it.** A finding says what goes in, what comes out and what should have.
 - **Learns from plain text.** What it knows about reviewing is in [`skills/`](skills): four short Markdown
   files on regular expressions, tests and CI, paths and shell, and how to write a review.
-- **Skips the noise.** Lock files and minified files are left out. A diff over 300 KB is cut, and the
-  comment says so.
+- **Skips the noise.** Lock files and minified files are left out. When a diff is over
+  300 KB, short files are still read whole and the longest are cut; the comment names them.
+- **Never passes a broken review as clean.** An answer that was cut or cannot be read is asked for again,
+  and if that fails, the run fails.
 - **Bonks.** Up to five villagers, drawn in text characters by [`scripts/animate.py`](scripts/animate.py).
 
 | Nothing wrong | One problem | Five or more |
@@ -143,7 +151,7 @@ passes without reviewing. What to expect on the bill: [What it costs](#what-it-c
 
 | Option | What it is for |
 | --- | --- |
-| `model` | `claude-haiku-5-5` (default), `claude-sonnet-5-5` or `claude-opus-5-5` |
+| `model` | `claude-haiku-5-5` (default), `claude-sonnet-5-6` or `claude-opus-5-6` |
 | `app-id`, `app-private-key` | post under the name and picture of a GitHub App of your own, instead of github-actions |
 
 ## Commands

@@ -1,7 +1,9 @@
 //! Post a review to a GitHub pull request: one review, with a comment on the diff for every
 //! finding whose line is part of the change, and the rest in the review's body.
 
+use crate::git::Repo;
 use crate::review::{self, Review};
+use crate::said::{self, Said};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -132,32 +134,64 @@ pub fn fetch(owner_repo: &str, number: u64) -> Result<Pr> {
     })
 }
 
+/// Every item of a list, page by page; the oldest thousand at most.
+fn all(path: &str) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for page in 1..=10 {
+        let items = api("GET", &format!("{path}?per_page=100&page={page}"), None)?;
+        let items = items.as_array().cloned().unwrap_or_default();
+        let last = items.len() < 100;
+        out.extend(items);
+        if last {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// What brug reported on this pull request before; `None` when it has not reviewed it yet.
+pub fn earlier(pr: &Pr, repo: &Repo) -> Result<Option<Vec<Said>>> {
+    let at = format!("/repos/{}/pulls/{}", pr.owner_repo, pr.number);
+    let reviews = all(&format!("{at}/reviews"))?;
+    let comments = all(&format!("{at}/comments"))?;
+    Ok(said::earlier(repo, &reviews, &comments))
+}
+
 /// For each file, the lines of the new version that the diff shows (added or context): GitHub
 /// only takes comments on those.
 pub fn commentable(diff: &str) -> HashMap<String, Vec<(u64, u64)>> {
     let mut out: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
     let mut file = String::new();
-    for line in diff.lines() {
-        if let Some(name) = line.strip_prefix("+++ b/") {
-            file = name.to_string();
-        } else if let Some(rest) = line.strip_prefix("@@ ") {
-            // @@ -a,b +c,d @@
-            if let Some(plus) = rest.split_whitespace().find(|p| p.starts_with('+')) {
-                let mut parts = plus[1..].split(',');
-                let start: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                let count: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-                if count > 0 && !file.is_empty() {
-                    out.entry(file.clone())
-                        .or_default()
-                        .push((start, start + count - 1));
+    // Inside a hunk an added line can read "+++ b/x" too, so its lines are counted off.
+    let (mut old_left, mut new_left) = (0u64, 0u64);
+    for line in diff.split_terminator('\n') {
+        if old_left > 0 || new_left > 0 {
+            match line.as_bytes().first() {
+                Some(b'-') => old_left = old_left.saturating_sub(1),
+                Some(b'+') => new_left = new_left.saturating_sub(1),
+                Some(b'\\') => {}
+                _ => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
                 }
+            }
+        } else if let Some(name) = line.strip_prefix("+++ b/") {
+            // git ends a name that has a space in it with a tab
+            file = name.trim_end_matches('\t').to_string();
+        } else if let Some((old, (start, count))) = review::hunk(line) {
+            (old_left, new_left) = (old.1, count);
+            if count > 0 && !file.is_empty() {
+                out.entry(file.clone())
+                    .or_default()
+                    .push((start, start + count - 1));
             }
         }
     }
     out
 }
 
-pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
+/// Post the review; `repeats` of its findings were left out because an earlier review has them.
+pub fn post(pr: &Pr, r: &Review, diff: &str, repeats: usize) -> Result<()> {
     let lines = commentable(diff);
     let on_diff = |f: &review::Finding| {
         f.line.is_some_and(|l| {
@@ -178,22 +212,32 @@ pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
         }
     }
     let path = format!("/repos/{}/pulls/{}/reviews", pr.owner_repo, pr.number);
-    let body = review::markdown_with(r, &inline_idx, None);
+    let mut tail = String::new();
+    if repeats > 0 {
+        let s = if repeats == 1 { "" } else { "s" };
+        tail = format!("\n<sub>{repeats} finding{s} from an earlier review not repeated.</sub>\n");
+    }
+    tail.push_str(&said::note(&r.findings));
+    let body = review::markdown_with(r, &inline_idx, None) + &tail;
     let first = api(
         "POST",
         &path,
         Some(json!({
-            "commit_id": pr.head, "event": "COMMENT", "body": body, "comments": inline,
+            "commit_id": pr.head, "event": "COMMENT", "body": body, "comments": &inline,
         })),
     );
     if let Err(e) = first {
-        // A line GitHub will not take: put everything in the body instead.
+        // Only a line GitHub will not take is worth a second try. After any other error the review
+        // may be there already, or a second one would fail the same way.
+        if inline.is_empty() || !e.to_string().starts_with("github 422") {
+            return Err(e);
+        }
         eprintln!("review with line comments failed ({e:#}); posting it as one comment");
         api(
             "POST",
             &path,
             Some(json!({
-                "commit_id": pr.head, "event": "COMMENT", "body": review::markdown(r),
+                "commit_id": pr.head, "event": "COMMENT", "body": review::markdown(r) + &tail,
             })),
         )?;
     }
@@ -226,5 +270,9 @@ mod tests {
         let c = commentable(diff);
         assert_eq!(c["src/a.rs"], vec![(10, 14), (43, 43)]);
         assert_eq!(c["new.md"], vec![(1, 2)]);
+        // an added line that looks like a file header is not one
+        let diff = "--- a/a.md\n+++ b/a.md\n@@ -1 +1,2 @@\n x\n+++ b/fake\n@@ -9 +10 @@\n-p\n+q\n";
+        let c = commentable(diff);
+        assert_eq!((c.len(), &c["a.md"]), (1, &vec![(1, 2), (10, 10)]));
     }
 }
