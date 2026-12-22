@@ -100,13 +100,20 @@ fn words(text: &str) -> Vec<String> {
     words
 }
 
-/// Whether `f` is one of the earlier findings: the same title in the same file, or the same line and
-/// a title that shares half its words. Two different problems on one line are both kept.
+/// How far the model's line may be from the earlier one when the title is the same.
+const NEAR: u64 = 3;
+
+/// Whether `f` is one of the earlier findings: the same title at about the same place, or the same
+/// line and a title that shares half its words. The same title further away in the file is a new
+/// problem, unless the earlier one has no line any more to tell them apart by.
 pub fn is_repeat(f: &Finding, said: &[Said]) -> bool {
     let mine = words(&f.title);
     said.iter().filter(|s| s.file == f.file).any(|s| {
         if s.title == f.title {
-            return true;
+            return match (s.line, f.line) {
+                (Some(a), Some(b)) => a.abs_diff(b) <= NEAR,
+                _ => true,
+            };
         }
         let theirs = words(&s.title);
         let shared = mine.iter().filter(|w| theirs.contains(w)).count();
@@ -189,7 +196,8 @@ mod tests {
             title: "Regex only reads one digit per number".into(),
         }];
         let again = |line, title: &str| is_repeat(&finding(line, title), &said);
-        assert!(again(40, "Regex only reads one digit per number"));
+        assert!(again(11, "Regex only reads one digit per number"));
+        assert!(!again(40, "Regex only reads one digit per number"));
         assert!(again(9, "The regex reads only one digit"));
         assert!(!again(9, "An empty string returns zero"));
         assert!(!again(10, "The regex reads only one digit"));
