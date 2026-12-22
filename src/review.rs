@@ -471,6 +471,9 @@ fn review_with(
     bail!("no report after {turns} turns")
 }
 
+/// How findings start when a model writes them into the summary.
+const LEAK: &str = "<parameter name=\"findings\">";
+
 /// The summary and findings of a `report` call. Some models write the findings into the
 /// summary as raw tool-call text (`...</summary>\n<parameter name="findings">[...]`) and leave
 /// `findings` empty; those are recovered from the summary. Findings sent as a JSON string are
@@ -478,6 +481,10 @@ fn review_with(
 fn read_report(input: &Value) -> std::result::Result<(String, Vec<Finding>), String> {
     if input["summary"].is_null() && input["findings"].is_null() {
         return Err("it is empty".to_string());
+    }
+    let leaks = |s: &Value| s.as_str().is_some_and(|s| s.contains(LEAK));
+    if input["findings"].is_null() && !leaks(&input["summary"]) {
+        return Err("findings is missing; send an empty list when there are none".to_string());
     }
     let mut summary = input["summary"].as_str().unwrap_or("").to_string();
     let parse = |v: Value| -> std::result::Result<Vec<Finding>, String> {
@@ -489,7 +496,6 @@ fn read_report(input: &Value) -> std::result::Result<(String, Vec<Finding>), Str
         Value::String(t) => parse(serde_json::from_str(t).map_err(|e| format!("findings: {e}"))?)?,
         v => parse(v.clone())?,
     };
-    const LEAK: &str = "<parameter name=\"findings\">";
     if let Some(at) = summary.find(LEAK) {
         let rest = &summary[at + LEAK.len()..];
         let leaked = match (rest.find('['), rest.rfind(']')) {
@@ -924,12 +930,15 @@ mod tests {
     }
 
     #[test]
-    fn findings_as_a_string_or_missing_are_read() {
+    fn findings_as_a_string_are_read_and_missing_ones_asked_for() {
         let s = json!({"summary": "x", "findings": "[{\"file\":\"a\",\"severity\":\"bug\",\"title\":\"t\",\"body\":\"b\"}]"});
         assert_eq!(read_report(&s).unwrap().1.len(), 1);
         assert!(read_report(&json!({})).is_err());
-        let none = json!({"summary": "fine"});
+        assert!(read_report(&json!({"summary": "fine"})).is_err());
+        let none = json!({"summary": "fine", "findings": []});
         assert_eq!(read_report(&none).unwrap(), ("fine".to_string(), vec![]));
+        let leaked = json!({"summary": "x<parameter name=\"findings\">[]"});
+        assert_eq!(read_report(&leaked).unwrap(), ("x".to_string(), vec![]));
     }
 
     #[test]
