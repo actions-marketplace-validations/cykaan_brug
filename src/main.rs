@@ -2,7 +2,7 @@ mod git;
 mod github;
 mod review;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::json;
@@ -17,7 +17,7 @@ struct Cli {
 
 #[derive(clap::Args, Clone)]
 struct Common {
-    /// claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5
+    /// claude-haiku-5-5, claude-sonnet-5-6 or claude-opus-5-6
     #[arg(long, default_value = "claude-haiku-5-5")]
     model: String,
     /// Folder of skill files (Markdown) loaded into the system prompt.
@@ -57,9 +57,9 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
         /// owner/name, when not running in GitHub Actions.
-        #[arg(long)]
+        #[arg(long, requires = "number")]
         repo_name: Option<String>,
-        #[arg(long)]
+        #[arg(long, requires = "repo_name")]
         number: Option<u64>,
         /// Print the review instead of posting it.
         #[arg(long)]
@@ -141,6 +141,22 @@ fn options(c: &Common, title: &str) -> Result<review::Options> {
     })
 }
 
+fn history_hint(repo: &Path) -> String {
+    format!(
+        "{} does not have the commits to compare: in GitHub Actions, give actions/checkout `fetch-depth: 0`",
+        repo.display()
+    )
+}
+
+/// A review that could not be posted is paid for all the same: leave it in the log.
+fn keep_on_error(posted: Result<()>, r: &review::Review) -> Result<()> {
+    if posted.is_err() {
+        eprintln!("the review could not be posted; here it is:\n");
+        eprintln!("{}", review::markdown(r));
+    }
+    posted
+}
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Review {
@@ -173,14 +189,20 @@ fn main() -> Result<()> {
                 (Some(name), Some(n)) => github::fetch(&name, n)?,
                 _ => github::from_event()?,
             };
-            let git = git::Repo::new(&repo, &pr.head)?;
+            let git = git::Repo::new(&repo, &pr.head).with_context(|| history_hint(&repo))?;
+            // GitHub shows three lines around each change, and takes comments only there
+            let shown = git.diff(&pr.base, 3).with_context(|| history_hint(&repo))?;
+            if shown.is_empty() {
+                eprintln!("no change to review (lock files and minified files are left out)");
+                return Ok(());
+            }
             let opts = options(&common, &pr.title)?;
             let mut r = review::review(&git, &pr.base, &opts)?;
             r.findings.retain(|f| !f.is_unsure());
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else {
-                github::post(&pr, &r, &git.diff(&pr.base, 3)?)?; // GitHub shows three lines around each change
+                keep_on_error(github::post(&pr, &r, &shown), &r)?;
                 eprintln!(
                     "posted: {} finding(s), ${:.4}",
                     r.findings.len(),
@@ -199,6 +221,9 @@ fn main() -> Result<()> {
             };
             let git = git::Repo::new(&repo, &push.head)?;
             let Some(base) = git.push_base(&push.before) else {
+                if git.has_parent() {
+                    bail!("{}", history_hint(&repo));
+                }
                 eprintln!("the first commit of the repository: nothing to compare it with");
                 return Ok(());
             };
@@ -215,7 +240,7 @@ fn main() -> Result<()> {
             } else if r.findings.is_empty() {
                 eprintln!("no problems found, ${:.4}: no comment", r.cost_usd);
             } else {
-                github::post_on_commit(&push, &r)?;
+                keep_on_error(github::post_on_commit(&push, &r), &r)?;
                 eprintln!(
                     "posted: {} finding(s), ${:.4}",
                     r.findings.len(),
