@@ -209,7 +209,13 @@ fn main() -> Result<()> {
                 opts.said = said::for_model(&said);
             }
             let mut r = review::review(&git, &pr.base, &opts)?;
-            r.findings.retain(|f| !f.is_unsure());
+            let reported = r.findings.len();
+            r.findings
+                .retain(|f| !f.is_unsure() && !f.is_format_guess());
+            // the summary was written with the guesses in mind: do not let it contradict the list
+            if r.findings.is_empty() && reported > 0 {
+                r.summary = "Read the change; only guesses came up, and they are left out.".into();
+            }
             let found = r.findings.len();
             r.findings.retain(|f| !said::is_repeat(f, &said));
             let repeats = found - r.findings.len();
@@ -253,7 +259,9 @@ fn main() -> Result<()> {
             let mut r = review::review(&git, &base, &options(&common, &push.title)?)?;
             // Every comment sends an email: only problems this push made are worth one.
             r.findings
-                .retain(|f| f.severity != "nit" && f.severity != "pre_existing" && !f.is_unsure());
+                .retain(|f| f.severity != "nit" && f.severity != "pre_existing");
+            r.findings
+                .retain(|f| !f.is_unsure() && !f.is_format_guess());
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else if r.findings.is_empty() {

@@ -99,7 +99,8 @@ written after these problems were known, which flatters the numbers. The whole s
 - **Comments where it hurts.** On a pull request, findings land on the changed lines and the rest go in
   the summary. On a push, one comment on the last commit links to each line.
 - **Keeps quiet.** On a push, nits and problems that were there before are left out, and a clean push
-  gets no comment. Findings brug could not check itself are never posted. When a pull request gets new
+  gets no comment. Findings brug could not check itself are never posted, nor
+  are guesses at what a code formatter would say. When a pull request gets new
   commits, what brug said before is not said again, and if there is nothing new there is no comment.
 - **Shows an input that breaks it.** A finding says what goes in, what comes out and what should have.
 - **Learns from plain text.** What it knows about reviewing is in [`skills/`](skills): four short Markdown
