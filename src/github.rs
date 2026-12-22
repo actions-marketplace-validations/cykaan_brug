@@ -1,7 +1,9 @@
 //! Post a review to a GitHub pull request: one review, with a comment on the diff for every
 //! finding whose line is part of the change, and the rest in the review's body.
 
+use crate::git::Repo;
 use crate::review::{self, Review};
+use crate::said::{self, Said};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -132,6 +134,29 @@ pub fn fetch(owner_repo: &str, number: u64) -> Result<Pr> {
     })
 }
 
+/// Every item of a list, page by page; the oldest thousand at most.
+fn all(path: &str) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for page in 1..=10 {
+        let items = api("GET", &format!("{path}?per_page=100&page={page}"), None)?;
+        let items = items.as_array().cloned().unwrap_or_default();
+        let last = items.len() < 100;
+        out.extend(items);
+        if last {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// What brug reported on this pull request before; `None` when it has not reviewed it yet.
+pub fn earlier(pr: &Pr, repo: &Repo) -> Result<Option<Vec<Said>>> {
+    let at = format!("/repos/{}/pulls/{}", pr.owner_repo, pr.number);
+    let reviews = all(&format!("{at}/reviews"))?;
+    let comments = all(&format!("{at}/comments"))?;
+    Ok(said::earlier(repo, &reviews, &comments))
+}
+
 /// For each file, the lines of the new version that the diff shows (added or context): GitHub
 /// only takes comments on those.
 pub fn commentable(diff: &str) -> HashMap<String, Vec<(u64, u64)>> {
@@ -165,7 +190,8 @@ pub fn commentable(diff: &str) -> HashMap<String, Vec<(u64, u64)>> {
     out
 }
 
-pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
+/// Post the review; `repeats` of its findings were left out because an earlier review has them.
+pub fn post(pr: &Pr, r: &Review, diff: &str, repeats: usize) -> Result<()> {
     let lines = commentable(diff);
     let on_diff = |f: &review::Finding| {
         f.line.is_some_and(|l| {
@@ -186,7 +212,13 @@ pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
         }
     }
     let path = format!("/repos/{}/pulls/{}/reviews", pr.owner_repo, pr.number);
-    let body = review::markdown_with(r, &inline_idx, None);
+    let mut tail = String::new();
+    if repeats > 0 {
+        let s = if repeats == 1 { "" } else { "s" };
+        tail = format!("\n<sub>{repeats} finding{s} from an earlier review not repeated.</sub>\n");
+    }
+    tail.push_str(&said::note(&r.findings));
+    let body = review::markdown_with(r, &inline_idx, None) + &tail;
     let first = api(
         "POST",
         &path,
@@ -205,7 +237,7 @@ pub fn post(pr: &Pr, r: &Review, diff: &str) -> Result<()> {
             "POST",
             &path,
             Some(json!({
-                "commit_id": pr.head, "event": "COMMENT", "body": review::markdown(r),
+                "commit_id": pr.head, "event": "COMMENT", "body": review::markdown(r) + &tail,
             })),
         )?;
     }

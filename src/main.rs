@@ -1,6 +1,7 @@
 mod git;
 mod github;
 mod review;
+mod said;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -138,6 +139,7 @@ fn options(c: &Common, title: &str) -> Result<review::Options> {
         title: title.to_string(),
         max_turns: c.max_turns,
         context_lines: c.context,
+        said: String::new(),
     })
 }
 
@@ -196,13 +198,30 @@ fn main() -> Result<()> {
                 eprintln!("no change to review (lock files and minified files are left out)");
                 return Ok(());
             }
-            let opts = options(&common, &pr.title)?;
+            // Without the earlier reviews this one is only longer than it has to be.
+            let earlier = github::earlier(&pr, &git).unwrap_or_else(|e| {
+                eprintln!("earlier reviews could not be read ({e:#}); findings may repeat");
+                None
+            });
+            let said = earlier.clone().unwrap_or_default();
+            let mut opts = options(&common, &pr.title)?;
+            if !said.is_empty() {
+                opts.said = said::for_model(&said);
+            }
             let mut r = review::review(&git, &pr.base, &opts)?;
             r.findings.retain(|f| !f.is_unsure());
+            let found = r.findings.len();
+            r.findings.retain(|f| !said::is_repeat(f, &said));
+            let repeats = found - r.findings.len();
             if dry_run {
                 print!("{}", review::markdown(&r));
+            } else if r.findings.is_empty() && earlier.is_some() {
+                eprintln!(
+                    "nothing new since the last review ({repeats} repeated), ${:.4}: no comment",
+                    r.cost_usd
+                );
             } else {
-                keep_on_error(github::post(&pr, &r, &shown), &r)?;
+                keep_on_error(github::post(&pr, &r, &shown, repeats), &r)?;
                 eprintln!(
                     "posted: {} finding(s), ${:.4}",
                     r.findings.len(),
