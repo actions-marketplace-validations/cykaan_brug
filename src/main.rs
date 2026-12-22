@@ -159,6 +159,18 @@ fn keep_on_error(posted: Result<()>, r: &review::Review) -> Result<()> {
     posted
 }
 
+/// Take out what the reviewer only guessed, and name it in the log so nothing goes missing unseen.
+fn leave_out_guesses(r: &mut review::Review) {
+    r.findings.retain(|f| {
+        let guess = f.is_unsure() || f.is_format_guess();
+        if guess {
+            // quoted, so a title cannot start a line of its own that GitHub reads as a command
+            eprintln!("left out as a guess: {:?} {:?}", f.file, f.title);
+        }
+        !guess
+    });
+}
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Review {
@@ -210,8 +222,7 @@ fn main() -> Result<()> {
             }
             let mut r = review::review(&git, &pr.base, &opts)?;
             let reported = r.findings.len();
-            r.findings
-                .retain(|f| !f.is_unsure() && !f.is_format_guess());
+            leave_out_guesses(&mut r);
             // the summary was written with the guesses in mind: do not let it contradict the list
             if r.findings.is_empty() && reported > 0 {
                 r.summary = "Read the change; only guesses came up, and they are left out.".into();
@@ -260,8 +271,7 @@ fn main() -> Result<()> {
             // Every comment sends an email: only problems this push made are worth one.
             r.findings
                 .retain(|f| f.severity != "nit" && f.severity != "pre_existing");
-            r.findings
-                .retain(|f| !f.is_unsure() && !f.is_format_guess());
+            leave_out_guesses(&mut r);
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else if r.findings.is_empty() {

@@ -36,9 +36,9 @@ impl Finding {
         ];
         let title = self.title.to_lowercase();
         self.severity == "unverified"
-            || ["unverified:", "probably ", "probable "]
-                .iter()
-                .any(|s| title.starts_with(s))
+            || title.starts_with("unverified:")
+            // a hedge alone does not make a bug with a worked example a guess
+            || self.severity == "nit" && title.starts_with("probabl")
             || [&self.title, &self.body, &self.example]
                 .iter()
                 .any(|text| SAYS_SO.iter().any(|s| text.contains(s)))
@@ -102,7 +102,7 @@ pub struct Review {
     pub seconds: f64,
     /// The diff was too long, and only its first part was reviewed.
     #[serde(default)]
-    pub cut: bool,
+    pub cut: Vec<String>,
 }
 
 pub struct Options {
@@ -240,6 +240,10 @@ pub fn hunk(line: &str) -> Option<((u64, u64), (u64, u64))> {
 /// The longest diff sent to the model, in bytes (about 100,000 tokens).
 const MAX_DIFF: usize = 300_000;
 
+/// What is shown of a file whose own diff is longer than that, next to other files: enough to see what
+/// it is. Nobody writes that much by hand in one change.
+const MAX_HUGE: usize = 10_000;
+
 /// The longest line of a diff sent to the model, in characters: past this it is generated text.
 const MAX_LINE: usize = 2_000;
 
@@ -270,6 +274,71 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
         .rposition(|b| *b == b'\n')
         .map_or(0, |i| i + 1);
     (&text[..end], true)
+}
+
+/// A numbered diff in at most about `max` bytes, and the files that had to be cut for it. Short files
+/// are kept whole and the long ones share what is left, so one generated file of megabytes does not
+/// push out the code that comes after it. A file too long to fit on its own gets only `MAX_HUGE`.
+fn fit(diff: &str, max: usize) -> (String, Vec<String>) {
+    if diff.len() <= max {
+        return (diff.to_string(), vec![]);
+    }
+    // inside a hunk every line has a number or a `-` here, so only a file's own header matches
+    const START: &str = "       diff --git ";
+    let mut starts: Vec<usize> = diff
+        .match_indices(START)
+        .map(|(at, _)| at)
+        .filter(|&at| at == 0 || diff.as_bytes()[at - 1] == b'\n')
+        .collect();
+    if starts.first() != Some(&0) {
+        starts.insert(0, 0);
+    }
+    starts.push(diff.len());
+    let files: Vec<&str> = starts.windows(2).map(|w| &diff[w[0]..w[1]]).collect();
+
+    let mut shortest: Vec<usize> = (0..files.len()).collect();
+    shortest.sort_by_key(|&i| files[i].len());
+    let mut room = vec![0; files.len()];
+    let mut left = max;
+    for (done, &i) in shortest.iter().enumerate() {
+        let huge = files.len() > 1 && files[i].len() > max;
+        let share = left / (files.len() - done);
+        room[i] = files[i]
+            .len()
+            .min(share)
+            .min(if huge { MAX_HUGE } else { max });
+        left -= room[i];
+    }
+
+    let (mut out, mut names) = (String::new(), vec![]);
+    for (file, room) in files.iter().zip(room) {
+        let (shown, is_cut) = cut(file, room);
+        out.push_str(shown);
+        if is_cut {
+            let header = file.lines().next().unwrap_or("").trim_end_matches('"');
+            names.push(
+                header
+                    .rsplit_once(" b/")
+                    .map_or(header, |n| n.1)
+                    .to_string(),
+            );
+        }
+    }
+    (out, names)
+}
+
+/// A few file names for a sentence.
+fn names(files: &[String]) -> String {
+    const SHOWN: usize = 10;
+    let mut out: Vec<String> = files
+        .iter()
+        .take(SHOWN)
+        .map(|f| format!("`{}`", f.replace('`', "'")))
+        .collect();
+    if files.len() > SHOWN {
+        out.push(format!("and {} more", files.len() - SHOWN));
+    }
+    out.join(", ")
 }
 
 fn api_call(body: &Value) -> Result<Value> {
@@ -367,7 +436,7 @@ fn review_with(
 ) -> Result<Review> {
     let started = std::time::Instant::now();
     let diff = numbered(&repo.diff(base, opts.context_lines)?);
-    let (diff, is_cut) = cut(&diff, MAX_DIFF);
+    let (diff, cut_files) = fit(&diff, MAX_DIFF);
     let mut files = repo.changed_files(base)?;
     if files.len() > MAX_FILES {
         let more = files.len() - MAX_FILES;
@@ -386,10 +455,15 @@ fn review_with(
         opts.title,
         files.join("\n"),
         diff,
-        if is_cut {
-            "\n\nThe diff was too long: only its first part is shown. Report only what you can see or read."
+        if cut_files.is_empty() {
+            String::new()
         } else {
-            ""
+            format!(
+                "\n\nThe diff was too long. Every file is shown in full except these, of which you see only the \
+                 start: {}. If one of them is written by hand, read the rest with read_file; report only what \
+                 you have seen.",
+                names(&cut_files)
+            )
         },
         if opts.said.is_empty() {
             String::new()
@@ -487,7 +561,7 @@ fn review_with(
                     cost_usd,
                     usage,
                     seconds: started.elapsed().as_secs_f64(),
-                    cut: is_cut,
+                    cut: cut_files.clone(),
                 });
             }
             usage.tool_calls += 1;
@@ -695,8 +769,11 @@ pub fn markdown_with(r: &Review, on_diff: &[usize], files_at: Option<&str>) -> S
         "<img src=\"{ART_URL}/brug-{n}.gif\" alt=\"Brug bonks {problems} villager(s)\" width=\"720\">\n\n"
     );
     out.push_str(&format!("**brug** — {}\n\n", prose(&r.summary)));
-    if r.cut {
-        out.push_str("This change is very large: only its first part was reviewed.\n\n");
+    if !r.cut.is_empty() {
+        out.push_str(&format!(
+            "Too long to read in full, so only the start of the change was: {}.\n\n",
+            names(&r.cut)
+        ));
     }
     if r.findings.is_empty() {
         out.push_str("No problems found.\n");
@@ -761,6 +838,7 @@ mod tests {
         };
         assert!(titled("unverified", "t") && titled("nit", "Probable clippy lint"));
         assert!(!titled("bug", "Unverified users can log in"));
+        assert!(!titled("bug", "Probable SQL injection in login"));
         assert!(!unsure(
             "It returns Ok when it could not verify the signature."
         ));
@@ -967,7 +1045,7 @@ mod tests {
             usage: Usage::default(),
             cost_usd: 0.0,
             seconds: 0.0,
-            cut: false,
+            cut: vec![],
         };
         let text = markdown_with(&r, &[], Some("https://x/blob/h"));
         assert!(text.contains("(https://x/blob/h/a%20b%231.rs#L3) — t\n  one\n  \n  two\n"));
@@ -1022,6 +1100,34 @@ mod tests {
         assert!(read_report(&json!({"summary": "x", "findings": "not json"})).is_err());
         let broken = json!({"summary": "x</summary><parameter name=\"findings\">[{\"file\": ", "findings": []});
         assert!(read_report(&broken).is_err());
+    }
+
+    #[test]
+    fn a_huge_file_does_not_push_out_the_others() {
+        let file = |name: &str, lines: usize| {
+            let mut d = format!("diff --git a/{name} b/{name}\n@@ -0,0 +1,{lines} @@\n");
+            d.push_str(&"+diff --git a/x b/x\n".repeat(lines));
+            super::numbered(&d)
+        };
+        let (docs, huge, code) = (
+            file("a.md", 3),
+            file("graph.json", 40_000),
+            file("src/z.rs", 50),
+        );
+        let (out, cut) = super::fit(&format!("{docs}{huge}{code}"), 300_000);
+        assert_eq!(cut, ["graph.json"]);
+        assert!(out.starts_with(&docs) && out.ends_with(&code));
+        assert!(out.len() < docs.len() + code.len() + 10_001);
+
+        // alone it gets all the room; two long ones share it
+        let (out, cut) = super::fit(&huge, 300_000);
+        assert!(cut.len() == 1 && out.len() > 299_000 && out.len() <= 300_000);
+        let long = file("b.rs", 8_000);
+        let (out, cut) = super::fit(&format!("{long}{code}{long}"), 300_000);
+        assert!(
+            cut.len() == 2 && out.contains(&code) && out.len() > 299_000 && out.len() <= 300_000
+        );
+        assert_eq!(super::fit(&code, 300_000), (code.clone(), vec![]));
     }
 
     #[test]

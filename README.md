@@ -105,8 +105,8 @@ written after these problems were known, which flatters the numbers. The whole s
 - **Shows an input that breaks it.** A finding says what goes in, what comes out and what should have.
 - **Learns from plain text.** What it knows about reviewing is in [`skills/`](skills): four short Markdown
   files on regular expressions, tests and CI, paths and shell, and how to write a review.
-- **Skips the noise.** Lock files and minified files are left out. A diff over 300 KB is cut, and the
-  comment says so.
+- **Skips the noise.** Lock files and minified files are left out. When a diff is over
+  300 KB, short files are still read whole and the longest are cut; the comment names them.
 - **Never passes a broken review as clean.** An answer that was cut or cannot be read is asked for again,
   and if that fails, the run fails.
 - **Bonks.** Up to five villagers, drawn in text characters by [`scripts/animate.py`](scripts/animate.py).
