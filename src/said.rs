@@ -78,7 +78,7 @@ pub fn earlier(repo: &Repo, reviews: &[Value], comments: &[Value]) -> Option<Vec
 /// The earlier findings, for the model.
 pub fn for_model(said: &[Said]) -> String {
     let mut out = String::from(
-        "Your earlier reviews of this pull request already reported these. Do not report them again, \
+        "Your earlier reviews of this change already reported these. Do not report them again, \
          not in other words either; report every other problem as usual:\n",
     );
     for s in said {
@@ -133,6 +133,20 @@ mod tests {
             json!({"file": "a.rs", "line": line, "severity": "bug", "title": title, "body": "b"}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_finding_from_the_pull_request_is_known_after_the_merge() {
+        // as posted on cykaan/kimilti#81, and again on its merge commit eleven minutes later
+        let said = [Said {
+            file: "a.rs".into(),
+            line: Some(21),
+            title: "Live-site links point to a page that is not published until Pages is enabled"
+                .into(),
+        }];
+        let again = finding(21, "Live-site link may 404 until GitHub Pages is enabled");
+        assert!(is_repeat(&again, &said));
+        assert!(!is_repeat(&finding(21, "The scene count is wrong"), &said));
     }
 
     #[test]
