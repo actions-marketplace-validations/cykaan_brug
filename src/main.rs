@@ -221,7 +221,7 @@ fn main() -> Result<()> {
             };
             let git = git::Repo::new(&repo, &push.head)?;
             let Some(base) = git.push_base(&push.before) else {
-                if git.is_shallow() {
+                if git.has_parent() {
                     bail!("{}", history_hint(&repo));
                 }
                 eprintln!("the first commit of the repository: nothing to compare it with");

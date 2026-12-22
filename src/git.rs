@@ -50,10 +50,15 @@ impl Repo {
         cmd
     }
 
-    /// Only part of the history is here, as `actions/checkout` leaves it without `fetch-depth: 0`.
-    pub fn is_shallow(&self) -> bool {
-        self.git(&["rev-parse", "--is-shallow-repository"])
-            .is_ok_and(|out| out.trim() == "true")
+    /// The head was built on another commit. This reads the commit itself, so it also knows when that
+    /// other commit is not here, as after `actions/checkout` without `fetch-depth: 0`.
+    pub fn has_parent(&self) -> bool {
+        self.git(&["cat-file", "commit", &self.head])
+            .is_ok_and(|text| {
+                text.lines()
+                    .take_while(|l| !l.is_empty())
+                    .any(|l| l.starts_with("parent "))
+            })
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
@@ -273,16 +278,17 @@ pub mod tests {
     #[test]
     fn a_clone_without_its_history_is_told_from_a_first_commit() {
         let dir = TempRepo::new();
-        let before = dir.commit("a", "1");
-        dir.commit("a", "2");
-        assert!(!Repo::new(dir.path(), "HEAD").unwrap().is_shallow());
-        let copy = TempRepo::new();
         let path = dir.path().display().to_string().replace('\\', "/");
         let from = format!("file:///{}", path.trim_start_matches('/'));
-        copy.git(&["fetch", "-q", "--depth=1", &from, "HEAD"]);
-        let repo = Repo::new(copy.path(), "FETCH_HEAD").unwrap();
-        assert_eq!(repo.push_base(&before), None);
-        assert!(repo.is_shallow());
+        // the only commit there is, then one whose parent stays behind
+        for (text, has_parent) in [("1", false), ("2", true)] {
+            dir.commit("a", text);
+            let copy = TempRepo::new();
+            copy.git(&["fetch", "-q", "--depth=1", &from, "HEAD"]);
+            let repo = Repo::new(copy.path(), "FETCH_HEAD").unwrap();
+            assert_eq!(repo.push_base(&"0".repeat(40)), None);
+            assert_eq!(repo.has_parent(), has_parent);
+        }
     }
 
     #[test]
