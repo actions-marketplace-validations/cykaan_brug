@@ -1,0 +1,30 @@
+name: update v1
+
+# Moves the v1 tag, which everyone's workflow uses, to the newest commit of main.
+# Only runs by hand: Actions > update v1 > Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  checks: read
+
+jobs:
+  move:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Check that the tests passed on this commit
+        run: |
+          passed=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select((.name | startswith("test (")) and .conclusion == "success")] | length')
+          echo "$passed test jobs passed on $SHA"
+          test "$passed" -ge 2
+      - name: Move v1
+        run: |
+          echo "v1 was at $(gh api "repos/$REPO/git/ref/tags/v1" --jq .object.sha)"
+          gh api --method PATCH "repos/$REPO/git/refs/tags/v1" -f sha="$SHA" -F force=true --jq .object.sha
