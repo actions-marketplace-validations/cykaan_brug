@@ -112,6 +112,14 @@ impl Repo {
             })
     }
 
+    /// Whether `path` is the same at `commit` and at the head.
+    pub fn is_unchanged(&self, commit: &str, path: &str) -> bool {
+        !commit.is_empty()
+            && self
+                .git(&["diff", "--quiet", commit, &self.head, "--", path])
+                .is_ok()
+    }
+
     pub fn changed_files(&self, base: &str) -> Result<Vec<String>> {
         let range = format!("{base}...{}", self.head);
         Ok(self

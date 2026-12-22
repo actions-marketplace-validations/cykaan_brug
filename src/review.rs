@@ -69,6 +69,8 @@ pub struct Options {
     pub title: String,
     pub max_turns: usize,
     pub context_lines: usize,
+    /// What earlier reviews of the same pull request reported, for the model; may be empty.
+    pub said: String,
 }
 
 /// USD per million tokens: input, output, cache read, cache write (5 minutes). `prompt` is the
@@ -338,7 +340,7 @@ fn review_with(
     }
     let first = format!(
         "PR title: {}\n\nChanged files:\n{}\n\nDiff (the number before a line is its line number in the new file; \
-         removed lines have none):\n```diff\n{}\n```{}",
+         removed lines have none):\n```diff\n{}\n```{}{}",
         opts.title,
         files.join("\n"),
         diff,
@@ -346,6 +348,11 @@ fn review_with(
             "\n\nThe diff was too long: only its first part is shown. Report only what you can see or read."
         } else {
             ""
+        },
+        if opts.said.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{}", opts.said)
         }
     );
     let mut messages = vec![
@@ -728,6 +735,7 @@ mod tests {
             title: "t".into(),
             max_turns,
             context_lines: 3,
+            said: String::new(),
         };
         let (mut asked, mut answers) = (Vec::new(), answers.into_iter());
         let r = review_with(
