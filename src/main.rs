@@ -211,7 +211,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             // Without the earlier reviews this one is only longer than it has to be.
-            let earlier = github::earlier(&pr, &git).unwrap_or_else(|e| {
+            let earlier = github::earlier(&pr.owner_repo, pr.number, &git).unwrap_or_else(|e| {
                 eprintln!("earlier reviews could not be read ({e:#}); findings may repeat");
                 None
             });
@@ -267,15 +267,26 @@ fn main() -> Result<()> {
                 eprintln!("no change to review");
                 return Ok(());
             }
-            let mut r = review::review(&git, &base, &options(&common, &push.title)?)?;
+            let said = github::earlier_on_push(&push, &git).unwrap_or_else(|e| {
+                eprintln!(
+                    "the pull request's reviews could not be read ({e:#}); findings may repeat"
+                );
+                Vec::new()
+            });
+            let mut opts = options(&common, &push.title)?;
+            if !said.is_empty() {
+                opts.said = said::for_model(&said);
+            }
+            let mut r = review::review(&git, &base, &opts)?;
             // Every comment sends an email: only problems this push made are worth one.
             r.findings
                 .retain(|f| f.severity != "nit" && f.severity != "pre_existing");
             leave_out_guesses(&mut r);
+            r.findings.retain(|f| !said::is_repeat(f, &said));
             if dry_run {
                 print!("{}", review::markdown(&r));
             } else if r.findings.is_empty() {
-                eprintln!("no problems found, ${:.4}: no comment", r.cost_usd);
+                eprintln!("nothing new to report, ${:.4}: no comment", r.cost_usd);
             } else {
                 keep_on_error(github::post_on_commit(&push, &r), &r)?;
                 eprintln!(
