@@ -315,16 +315,22 @@ fn fit(diff: &str, max: usize) -> (String, Vec<String>) {
         let (shown, is_cut) = cut(file, room);
         out.push_str(shown);
         if is_cut {
-            let header = file.lines().next().unwrap_or("").trim_end_matches('"');
-            names.push(
-                header
-                    .rsplit_once(" b/")
-                    .map_or(header, |n| n.1)
-                    .to_string(),
-            );
+            names.push(file_name(file.lines().next().unwrap_or("")));
         }
     }
     (out, names)
+}
+
+/// The new name in a `diff --git a/x b/x` line. Git puts a name with a quote or a backslash in quotes.
+fn file_name(header: &str) -> String {
+    let (header, mark) = match header.strip_suffix('"') {
+        Some(quoted) => (quoted, " \"b/"),
+        None => (header, " b/"),
+    };
+    header
+        .rsplit_once(mark)
+        .map_or(header, |(_, name)| name)
+        .to_string()
 }
 
 /// A few file names for a sentence.
@@ -1128,6 +1134,13 @@ mod tests {
             cut.len() == 2 && out.contains(&code) && out.len() > 299_000 && out.len() <= 300_000
         );
         assert_eq!(super::fit(&code, 300_000), (code.clone(), vec![]));
+
+        let name = super::file_name;
+        assert_eq!(
+            name("diff --git a/src/şema b.rs b/src/şema b.rs"),
+            "src/şema b.rs"
+        );
+        assert_eq!(name(r#"diff --git "a/x\"y.rs" "b/x\"y.rs""#), r#"x\"y.rs"#);
     }
 
     #[test]
