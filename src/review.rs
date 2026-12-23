@@ -327,10 +327,11 @@ fn file_name(header: &str) -> String {
         Some(quoted) => (quoted, " \"b/"),
         None => (header, " b/"),
     };
-    header
-        .rsplit_once(mark)
-        .map_or(header, |(_, name)| name)
-        .to_string()
+    let name = header.rsplit_once(mark).map_or(header, |(_, name)| name);
+    if mark == " b/" {
+        return name.to_string();
+    }
+    name.replace("\\\"", "\"").replace("\\\\", "\\")
 }
 
 /// A few file names for a sentence.
@@ -1140,7 +1141,7 @@ mod tests {
             name("diff --git a/src/şema b.rs b/src/şema b.rs"),
             "src/şema b.rs"
         );
-        assert_eq!(name(r#"diff --git "a/x\"y.rs" "b/x\"y.rs""#), r#"x\"y.rs"#);
+        assert_eq!(name(r#"diff --git "a/x\"y.rs" "b/x\"y.rs""#), r#"x"y.rs"#);
     }
 
     #[test]

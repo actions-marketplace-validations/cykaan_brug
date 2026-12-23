@@ -150,11 +150,21 @@ fn all(path: &str) -> Result<Vec<Value>> {
 }
 
 /// What brug reported on this pull request before; `None` when it has not reviewed it yet.
-pub fn earlier(pr: &Pr, repo: &Repo) -> Result<Option<Vec<Said>>> {
-    let at = format!("/repos/{}/pulls/{}", pr.owner_repo, pr.number);
+pub fn earlier(owner_repo: &str, number: u64, repo: &Repo) -> Result<Option<Vec<Said>>> {
+    let at = format!("/repos/{owner_repo}/pulls/{number}");
     let reviews = all(&format!("{at}/reviews"))?;
     let comments = all(&format!("{at}/comments"))?;
     Ok(said::earlier(repo, &reviews, &comments))
+}
+
+/// What brug reported on the pull requests a push brings in, so merging one does not repeat it all.
+pub fn earlier_on_push(p: &Push, repo: &Repo) -> Result<Vec<Said>> {
+    let path = format!("/repos/{}/commits/{}/pulls", p.owner_repo, p.head);
+    let mut said = Vec::new();
+    for number in all(&path)?.iter().filter_map(|pr| pr["number"].as_u64()) {
+        said.extend(earlier(&p.owner_repo, number, repo)?.unwrap_or_default());
+    }
+    Ok(said)
 }
 
 /// For each file, the lines of the new version that the diff shows (added or context): GitHub
